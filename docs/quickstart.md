@@ -19,7 +19,7 @@ Run:
 npm start
 ```
 
-Browse to http://localhost:4173, choose a screen recording, select an AI provider and narration language, then select **Analyze video & draft script**. The browser samples no more than 12 frames from the local video; the server sends those still frames and their timestamps to the selected provider. The original video file stays in the browser.
+Browse to http://localhost:4173, choose a screen recording, select an AI provider and narration language, then select **Analyze video & draft script**. The browser samples up to 32 frames locally, roughly one per second for short clips; the server sends those still frames and their timestamps to the selected provider. The original video file stays in the browser. More samples can improve coverage of brief actions and use more provider credits.
 
 ## Limits in this first slice
 
