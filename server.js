@@ -14,7 +14,9 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 const port = Number(process.env.PORT || 4173);
-const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const geminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const ollamaModel = process.env.OLLAMA_MODEL || "gemma4:31b";
+const huggingFaceModel = process.env.HF_MODEL || "Qwen/Qwen2.5-VL-3B-Instruct";
 const mime = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -58,7 +60,6 @@ function normalizedSegments(value, duration) {
 }
 
 async function analyze(req, res) {
-  if (!process.env.GEMINI_API_KEY) return send(res, 503, { error: "Add GEMINI_API_KEY to your environment, then restart the app." });
   let input;
   try { input = await readJson(req); }
   catch (error) { return send(res, error.status || 400, { error: error.message || "Invalid JSON request." }); }
@@ -73,24 +74,53 @@ async function analyze(req, res) {
   }
 
   const language = String(input.language || "English").slice(0, 40);
-  const parts = [{ text: `You write concise, accurate voiceover scripts for screen-recording tutorials. Inspect the frames in chronological order. The timestamp label immediately before each image is its time in the source video. Infer only actions that are visible or strongly supported by the sequence. Do not invent clicks, typing, results, or UI labels. Combine consecutive frames into clear steps. Write natural spoken narration in ${language}. Return only JSON with this exact shape: {"segments":[{"start_seconds":0,"end_seconds":4,"action":"Short visible action","narration":"Words to speak","evidence_frame_seconds":0}]}. Use seconds from the source video, keep segments chronological and non-overlapping, and keep narration short enough to fit its source range. Video duration: ${duration.toFixed(2)} seconds.` }];
-  for (const frame of frames) {
-    parts.push({ text: `Source frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds.` });
-    parts.push({ inline_data: { mime_type: "image/jpeg", data: frame.data } });
+  const prompt = `You write concise, accurate voiceover scripts for screen-recording tutorials. Inspect the frames in chronological order. Their timestamps in seconds are: ${frames.map((f) => Number(f.timestamp_seconds).toFixed(2)).join(", ")}. Match the images to timestamps in that order. Infer only actions visible or strongly supported by the sequence. Do not invent clicks, typing, results, or UI labels. Combine consecutive frames into clear steps. Write natural spoken narration in ${language}. Return only JSON with this exact shape: {"segments":[{"start_seconds":0,"end_seconds":4,"action":"Short visible action","narration":"Words to speak","evidence_frame_seconds":0}]}. Use source-video seconds, keep segments chronological and non-overlapping, and keep narration short enough to fit its source range. Video duration: ${duration.toFixed(2)} seconds.`;
+  const provider = String(input.provider || process.env.AI_PROVIDER || (process.env.OLLAMA_API_KEY ? "ollama" : process.env.GEMINI_API_KEY ? "gemini" : "huggingface"));
+  let url;
+  let headers = { "content-type": "application/json" };
+  let body;
+  if (provider === "gemini") {
+    if (!process.env.GEMINI_API_KEY) return send(res, 503, { error: "Gemini is selected. Set GEMINI_API_KEY in .env and restart the app." });
+    url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+    headers["x-goog-api-key"] = process.env.GEMINI_API_KEY;
+    const parts = [{ text: prompt }];
+    for (const frame of frames) {
+      parts.push({ text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds.` });
+      parts.push({ inline_data: { mime_type: "image/jpeg", data: frame.data } });
+    }
+    body = { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } };
+  } else if (provider === "ollama") {
+    if (!process.env.OLLAMA_API_KEY) return send(res, 503, { error: "Ollama Cloud is selected. Set OLLAMA_API_KEY in .env and restart the app." });
+    if (!/gemma4/i.test(ollamaModel)) return send(res, 400, { error: "This step sends video frames, so the selected Ollama model must accept images. Use OLLAMA_MODEL=gemma4:31b. The other listed Ollama models are text-only for this workflow." });
+    url = "https://ollama.com/api/chat";
+    headers.authorization = `Bearer ${process.env.OLLAMA_API_KEY}`;
+    body = { model: ollamaModel, messages: [{ role: "user", content: prompt, images: frames.map((frame) => frame.data) }], format: "json", stream: false, options: { temperature: 0.2 } };
+  } else if (provider === "huggingface") {
+    if (!process.env.HF_TOKEN) return send(res, 503, { error: "Hugging Face is selected. Set HF_TOKEN in .env and restart the app." });
+    url = "https://router.huggingface.co/v1/chat/completions";
+    headers.authorization = `Bearer ${process.env.HF_TOKEN}`;
+    const content = [{ type: "text", text: prompt }];
+    for (const frame of frames) {
+      content.push({ type: "text", text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds.` });
+      content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${frame.data}` } });
+    }
+    body = { model: huggingFaceModel, messages: [{ role: "user", content }], temperature: 0.2 };
+  } else {
+    return send(res, 400, { error: "Choose Ollama Cloud, Gemini, or Hugging Face." });
   }
-
   try {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
-    });
+    const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
     const result = await response.json();
-    if (!response.ok) return send(res, 502, { error: result.error?.message || `Gemini request failed (${response.status}).` });
-    const text = result.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("");
-    if (!text) return send(res, 502, { error: "Gemini returned an empty script." });
+    if (!response.ok) return send(res, 502, { error: result.error?.message || result.message || `${provider} request failed (${response.status}).` });
+    const text = provider === "gemini"
+      ? result.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("")
+      : provider === "ollama"
+        ? result.message?.content
+        : result.choices?.[0]?.message?.content;
+    if (!text) return send(res, 502, { error: `${provider} returned an empty script.` });
     const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
-    return send(res, 200, { segments: normalizedSegments(parsed.segments, duration), model });
+    const usedModel = provider === "gemini" ? geminiModel : provider === "ollama" ? ollamaModel : huggingFaceModel;
+    return send(res, 200, { segments: normalizedSegments(parsed.segments, duration), provider, model: usedModel });
   } catch (error) {
     return send(res, 502, { error: error.message || "Could not analyze these frames." });
   }
