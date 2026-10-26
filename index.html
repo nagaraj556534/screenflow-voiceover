@@ -18,7 +18,7 @@
         <section class="intro"><div class="eyebrow"><span class="eyebrow-line"></span> SCREEN RECORDING → NARRATED TUTORIAL</div><h1>Give your recording<br /><span>a voice and a story.</span></h1><p>We’ll map what happens on screen, draft a timestamped script, and leave every line ready for your edits.</p></section>
 
         <section class="workspace" aria-label="Create narration from video">
-          <div class="workspace-head"><div class="stepper"><div class="step active"><b>01</b><span>Video</span></div><i></i><div class="step" id="stepTimeline"><b>02</b><span>Review script</span></div></div><span class="privacy-note"><span class="lock">▣</span> Your video stays in this browser</span></div>
+          <div class="workspace-head"><div class="stepper"><div class="step active"><b>01</b><span>Video</span></div><i></i><div class="step" id="stepTimeline"><b>02</b><span>Review script</span></div></div><span class="privacy-note"><span class="lock">▣</span> Your video stays on this computer</span></div>
 
           <div class="columns">
             <section class="video-column">
@@ -45,8 +45,8 @@
               <div id="scriptActions" class="script-actions" hidden><button id="addStep" class="button ghost">＋ Add a step</button><button id="downloadScript" class="text-button">Download script ↓</button></div>
               <section id="voiceoverPanel" class="voiceover-panel" hidden aria-label="Generate voiceover">
                 <div class="voiceover-head"><div><div class="section-label">AI VOICEOVER</div><p id="voiceoverEstimate">Uses ElevenLabs credits when you generate audio.</p></div><label class="voice-choice">VOICE<select id="voiceChoice"><option value="rachel">Rachel · prebuilt voice</option></select></label></div>
-                <div class="voiceover-actions"><button id="generateVoiceover" class="button secondary">Generate voiceover</button><button id="downloadSyncedWav" class="button ghost" disabled>Download synced WAV ↓</button></div>
-                <p id="voiceoverStatus" class="voiceover-status" role="status">Audio is generated only when you click the button.</p>
+                <div class="voiceover-actions"><button id="generateVoiceover" class="button secondary">Generate voiceover</button><button id="downloadSyncedWav" class="button ghost" disabled>Download synced WAV ↓</button><button id="exportVideo" class="button primary" disabled>Export video with frame holds</button></div>
+                <p id="voiceoverStatus" class="voiceover-status" role="status">Long voice lines can hold the matching screen during export.</p>
               </section>
               <div id="errorBox" class="error-box" role="alert" hidden></div>
               <button id="analyzeButton" class="button primary" disabled><span class="sparkle">✦</span><span id="analyzeLabel">Analyze video &amp; draft script</span><span class="button-arrow">→</span></button>
@@ -61,4 +61,3 @@
     <script type="module" src="/app.js"></script>
   </body>
 </html>
-
