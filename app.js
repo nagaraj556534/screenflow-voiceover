@@ -95,21 +95,21 @@ function seekTo(time) {
 }
 
 async function sampleFrames() {
-  // Inspect several nearby moments locally, then send only one high-activity
-  // frame per time window. This preserves the 32-image API budget while
-  // improving timestamps around cursor movement and short UI interactions.
-  const count = Math.min(32, Math.max(8, Math.ceil(videoDuration / 0.9)));
+  // Compare four moments in each coarse window. Keep one frame per window for
+  // coverage, then spend the remaining 32-frame budget near the strongest
+  // cursor/UI changes so clicks and delayed page transitions are both visible.
+  const count = Math.min(24, Math.max(8, Math.ceil(videoDuration / 1.2)));
   const samplesPerWindow = 4;
   const windowDuration = videoDuration / count;
-  const output = [];
+  const windows = [];
   const originalTime = video.currentTime;
   let previousPixels = null;
   video.pause();
   for (let windowIndex = 0; windowIndex < count; windowIndex++) {
-    let best = null;
+    const candidates = [];
     for (let sampleIndex = 0; sampleIndex < samplesPerWindow; sampleIndex++) {
       const timestamp = Math.min(videoDuration - 0.05, windowDuration * (windowIndex + (sampleIndex + 0.5) / samplesPerWindow));
-      $("#samplingText").textContent = `Finding action moments locally… ${windowIndex + 1}/${count}`;
+      $("#samplingText").textContent = `Finding action moments locally… ${windowIndex + 1}/${count}, sample ${sampleIndex + 1}/${samplesPerWindow}`;
       await seekTo(timestamp);
       const scale = Math.min(1, 800 / video.videoWidth);
       canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -139,13 +139,41 @@ async function sampleFrames() {
         data: dataUrl.split(",")[1],
         preview: dataUrl,
         visual_change_score: Number(visualChangeScore.toFixed(4)),
+        sampleIndex,
       };
-      if (!best || visualChangeScore > best.visual_change_score) best = candidate;
+      candidates.push(candidate);
     }
-    if (best) output.push(best);
+    candidates.sort((a, b) => b.visual_change_score - a.visual_change_score);
+    windows.push({ candidates, best: candidates[0], selected: new Set([candidates[0]]) });
   }
   video.currentTime = originalTime;
-  return output;
+
+  const selected = windows.flatMap((window) => [...window.selected]);
+  let remaining = 32 - selected.length;
+  const activeWindows = [...windows].sort((a, b) => b.best.visual_change_score - a.best.visual_change_score);
+  for (let round = 0; remaining > 0; round++) {
+    let added = false;
+    for (const window of activeWindows) {
+      if (remaining <= 0) break;
+      const bestIndex = window.best.sampleIndex;
+      const next = window.candidates
+        .filter((candidate) => !window.selected.has(candidate))
+        .sort((a, b) => {
+          const distanceA = Math.abs(a.sampleIndex - bestIndex);
+          const distanceB = Math.abs(b.sampleIndex - bestIndex);
+          return distanceA - distanceB || a.sampleIndex - b.sampleIndex;
+        })[0];
+      if (!next) continue;
+      window.selected.add(next);
+      selected.push(next);
+      remaining--;
+      added = true;
+    }
+    if (!added || round > samplesPerWindow) break;
+  }
+  return selected
+    .sort((a, b) => a.timestamp_seconds - b.timestamp_seconds)
+    .map(({ sampleIndex, ...frame }) => frame);
 }
 
 function renderFrames() {
@@ -359,21 +387,27 @@ async function downloadSyncedWav() {
       const clip = decodedClips[index];
       const isActionInstruction = interactionPattern.test(String(segment.action || ""));
       let targetEnd;
+      let startAt;
+      let playbackRate;
+      let scheduledDuration;
       if (isActionInstruction) {
         // Speak the instruction before the visible click/type/select so it is
         // finished while the user is still looking at the screen being acted on.
-        targetEnd = Number(segment.start_seconds) || 0;
+        targetEnd = Math.max(0, Math.min(videoDuration, Number(segment.start_seconds) || 0));
+        const available = Math.max(0, targetEnd - previousVoiceEnd);
+        playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
+        scheduledDuration = clip.duration / playbackRate;
+        startAt = Math.max(0, targetEnd - scheduledDuration);
       } else {
-        // State narration belongs in its visible interval and must finish by
-        // the next step boundary.
+        // Start state narration as soon as the new screen is visible, while
+        // keeping it inside that screen's interval before the next action.
         const nextAction = segments.slice(index + 1).find((item) => interactionPattern.test(String(item.action || "")));
         targetEnd = Math.min(Number(segment.end_seconds) || videoDuration, nextAction ? Number(nextAction.start_seconds) : videoDuration);
+        startAt = Math.max(previousVoiceEnd, Math.min(videoDuration, Number(segment.start_seconds) || 0));
+        const available = Math.max(0, targetEnd - startAt);
+        playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
+        scheduledDuration = clip.duration / playbackRate;
       }
-      targetEnd = Math.max(previousVoiceEnd, Math.min(videoDuration, targetEnd));
-      const available = Math.max(0, targetEnd - previousVoiceEnd);
-      const playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
-      const scheduledDuration = clip.duration / playbackRate;
-      const startAt = Math.max(previousVoiceEnd, targetEnd - scheduledDuration);
       const source = offline.createBufferSource();
       source.buffer = clip;
       source.playbackRate.value = playbackRate;
@@ -382,7 +416,7 @@ async function downloadSyncedWav() {
         source.start(startAt);
         if (startAt + scheduledDuration > targetEnd) source.stop(targetEnd);
       }
-      previousVoiceEnd = targetEnd;
+      previousVoiceEnd = Math.max(previousVoiceEnd, Math.min(targetEnd, startAt + scheduledDuration));
     }
     const rendered = await offline.startRendering();
     const wav = encodeMonoWav(rendered);
