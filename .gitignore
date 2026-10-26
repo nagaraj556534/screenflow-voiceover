@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+build/
+uploads/
+renders/
+*.mp4
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.mov
+*.mkv
