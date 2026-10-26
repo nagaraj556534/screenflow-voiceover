@@ -157,7 +157,7 @@ async function analyze() {
     const response = await fetch("/api/analyze", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ duration_seconds: videoDuration, language: $("#language").value, frames: frames.map(({ timestamp_seconds, data }) => ({ timestamp_seconds, data })) }),
+      body: JSON.stringify({ provider: $("#provider").value, duration_seconds: videoDuration, language: $("#language").value, frames: frames.map(({ timestamp_seconds, data }) => ({ timestamp_seconds, data })) }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Analysis failed.");
@@ -190,6 +190,14 @@ $("#addStep").addEventListener("click", () => {
   renderSegments();
 });
 $("#downloadScript").addEventListener("click", downloadScript);
+$("#provider").addEventListener("change", () => {
+  const help = {
+    ollama: `Ollama Cloud uses your server-side key and Gemma 4 vision model. Add OLLAMA_API_KEY to .env.`,
+    gemini: `Gemini uses the server-side API key. Add GEMINI_API_KEY to .env.`,
+    huggingface: `Hugging Face Inference needs an HF_TOKEN and a vision model/provider. Availability and credits depend on your account.`,
+  };
+  $("#providerHelp").textContent = help[$("#provider").value];
+});
 video.addEventListener("loadedmetadata", () => {
   videoDuration = video.duration;
   $("#analyzeButton").disabled = false;
