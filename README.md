@@ -8,13 +8,13 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 - Compare nearby frames locally, send up to 32 evidence frames with extra coverage around cursor/UI changes, and anchor page states and actions to their visible evidence timestamps.
 - Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON. Interaction timestamps use the closest selected evidence frame, with extra guidance to separate clicks from delayed page loads and omit filler narration.
-- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download one WAV timeline. Action instructions are scheduled to finish at their action timestamp; screen-state narration stays within its visible interval.
+- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download a synced WAV or rendered MP4. If speech runs beyond its footage interval, the MP4 holds that screen and shifts later footage to keep narration and actions together.
 
-AI credentials stay on the local Node server; the browser never receives a key. Ollama Cloud uses Gemma 4 31B for image understanding by default. ElevenLabs speech is generated only after clicking the voiceover button, and its output is aligned to the edited source-video start times. The synced WAV is an audio track that can be placed beside the original video in an editor; final video rendering is not implemented yet.
+AI credentials stay on the local Node server; the browser never receives a key. Ollama Cloud uses Gemma 4 31B for image understanding by default. ElevenLabs speech is generated only after clicking the voiceover button. Video rendering runs locally with FFmpeg; the uploaded source video and generated voice track are sent only to this computer's local Node server and temporary render files are deleted after ten minutes.
 
 ## Run locally
 
-Requires Node.js 20 or newer.
+Requires Node.js 20 or newer and FFmpeg/FFprobe for MP4 export. On Windows, the renderer uses `C:\ffmpeg\bin\ffmpeg.exe` and `C:\ffmpeg\bin\ffprobe.exe` by default (or set `FFMPEG_PATH` and `FFPROBE_PATH`).
 
 ```powershell
 Copy-Item .env.example .env
@@ -30,12 +30,12 @@ Open http://localhost:4173. The default analysis provider is Ollama Cloud; add y
 2. Inspect sampled frames and detect meaningful UI changes.
 3. Draft timestamped steps and narration from the recording without requiring a user-provided script.
 4. Review and edit the script before speech generation.
-5. Generate speech per step and place each clip at its edited source-video start time in the synced WAV export.
-6. Place the WAV beside the source video in an editor; final video rendering with optional captions is planned for a later milestone.
+5. Generate speech per step, then download the synced WAV or export an MP4 with automatic screen holds.
+6. Review the exported MP4: narration that exceeds a step's available footage holds the adjacent screen, then later actions continue at shifted output times.
 
 ## Timing model
 
-Every narration step keeps separate values for its source-video start/end and generated audio duration. If narration runs past the source range, the renderer may hold the last frame. If the source range runs past the narration, optional silence trimming may shorten unused footage. Word-level caption timing is stored separately from step timing.
+Every narration step keeps separate values for its source-video start/end and generated audio duration. If narration runs past its available source interval, the MP4 exporter holds the adjacent frame until speech finishes and shifts later video and voice timing by that hold. Speech is not sped up or truncated. If the detected action timestamp itself is wrong, edit the timestamp or re-analyze; a frame hold cannot correct a detection error.
 
 ## Product boundaries
 
@@ -44,4 +44,3 @@ This is an independent implementation of the publicly documented workflow. Video
 ## Reverse-engineering notes
 
 See [`docs/video-workflow-findings.md`](docs/video-workflow-findings.md) for the evidence-based workflow notes and source links.
-
