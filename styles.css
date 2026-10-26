@@ -123,6 +123,7 @@ h1 span { color: #929bb0; }
 .voice-choice select { min-width: 150px; padding: 7px 8px; border: 1px solid #354158; border-radius: 5px; color: #e7eaf3; background: #20283a; font: 10px var(--sans); }
 .voiceover-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .voiceover-actions .button { font-size: 10px; }
+.voiceover-actions .button.primary { width: auto; }
 .voiceover-actions .button:disabled { opacity: .45; cursor: not-allowed; }
 .voiceover-status[data-state="error"] { color: #ffbbc4; }
 .voiceover-status[data-state="success"] { color: #8ce0d2; }
@@ -159,4 +160,3 @@ footer { display: flex; justify-content: space-between; padding: 22px 2px 27px; 
   .empty-script { height: 250px; }
   footer { gap: 8px; font-size: 9px; }
 }
-
