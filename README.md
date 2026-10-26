@@ -5,7 +5,7 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 ## Current MVP
 
 - Upload a local video and preview it in the browser.
-- Sample up to 12 frames locally and show the evidence frames with timestamps.
+- Sample up to 32 frames locally (about one per second for short recordings) and show the evidence frames with timestamps.
 - Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON.
 
