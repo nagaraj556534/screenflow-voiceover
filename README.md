@@ -6,10 +6,10 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 
 - Upload a local video and preview it in the browser.
 - Sample up to 12 frames locally and show the evidence frames with timestamps.
-- Send only those still frames to the configured Gemini model for a timestamped script draft.
+- Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON.
 
-AI analysis requires a Gemini API key on the local Node server. The browser never receives the key. AI voice generation and final video rendering are the next milestone; they are not implemented yet.
+AI credentials stay on the local Node server; the browser never receives a key. Ollama Cloud uses Gemma 4 31B for image understanding by default. AI voice generation and final video rendering are the next milestone; they are not implemented yet.
 
 ## Run locally
 
@@ -21,7 +21,7 @@ Copy-Item .env.example .env
 npm start
 ```
 
-Open http://localhost:4173. Get an API key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env` private; it is ignored by Git.
+Open http://localhost:4173. The default provider is Ollama Cloud; add your `OLLAMA_API_KEY` to `.env`. You can also configure `GEMINI_API_KEY` or a Hugging Face `HF_TOKEN`, then choose the provider in the app. Get keys from [Ollama](https://ollama.com/settings/keys), [Google AI Studio](https://aistudio.google.com/apikey), or [Hugging Face](https://huggingface.co/settings/tokens). Keep `.env` private; it is ignored by Git.
 
 ## Intended workflow
 
@@ -43,3 +43,4 @@ This is an independent implementation of the publicly documented workflow. Video
 ## Reverse-engineering notes
 
 See [`docs/video-workflow-findings.md`](docs/video-workflow-findings.md) for the evidence-based workflow notes and source links.
+
