@@ -41,22 +41,45 @@ async function readJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-function normalizedSegments(value, duration) {
+function normalizedSegments(value, duration, frames = []) {
   if (!Array.isArray(value) || value.length === 0) throw new Error("The model returned no narration steps.");
-  return value.slice(0, 30).map((item, index) => {
-    const start = Math.max(0, Math.min(duration, Number(item.start_seconds)));
-    const end = Math.max(start, Math.min(duration, Number(item.end_seconds)));
+  const segments = value.slice(0, 30).map((item, index) => {
+    let start = Math.max(0, Math.min(duration, Number(item.start_seconds)));
+    const rawEvidence = Number(item.evidence_frame_seconds);
+    const evidenceIsValid = Number.isFinite(rawEvidence) && rawEvidence >= 0 && rawEvidence <= duration && frames.length > 0;
+    const evidenceFrame = evidenceIsValid
+      ? frames.reduce((nearest, frame) => Math.abs(Number(frame.timestamp_seconds) - rawEvidence) < Math.abs(Number(nearest.timestamp_seconds) - rawEvidence) ? frame : nearest, frames[0])
+      : null;
+    const action = String(item.action || "Screen action").trim();
     const narration = String(item.narration || "").trim();
+    const isInteraction = /\b(click|clicked|clicking|tap|tapped|select|selected|typing|typed|enter|entered|press|pressed|choose|chosen|drag|dropped)\b/i.test(`${action} ${narration}`);
+    if (isInteraction && evidenceFrame) start = Number(evidenceFrame.timestamp_seconds);
+    const rawEnd = Number(item.end_seconds);
+    const end = Math.max(start, Math.min(duration, rawEnd));
     if (!Number.isFinite(start) || !Number.isFinite(end) || !narration) throw new Error(`Narration step ${index + 1} is incomplete.`);
     return {
       id: crypto.randomUUID(),
       start_seconds: Number(start.toFixed(2)),
-      end_seconds: Number(Math.max(start + 0.5, end).toFixed(2)),
-      action: String(item.action || "Screen action").trim(),
+      end_seconds: Number(Math.min(duration, Math.max(start, end)).toFixed(2)),
+      action,
       narration,
-      evidence_frame_seconds: Number(item.evidence_frame_seconds ?? start),
+      evidence_frame_seconds: Number((evidenceFrame ? evidenceFrame.timestamp_seconds : start).toFixed(2)),
     };
   }).sort((a, b) => a.start_seconds - b.start_seconds);
+
+  const isInteraction = (segment) => /\b(click|clicked|clicking|tap|tapped|select|selected|typing|typed|enter|entered|press|pressed|choose|chosen|drag|dropped)\b/i.test(`${segment.action} ${segment.narration}`);
+  for (let index = 0; index < segments.length - 1;) {
+    const current = segments[index];
+    const next = segments[index + 1];
+    const genericPageLoad = /\b(page|screen|workspace)\b.*\b(load|loads|loading|ready|open|opens|appear|appears)\b|\b(once|when)\b.*\b(page|screen|workspace)\b.*\b(load|loads|loading)\b/i.test(`${current.action} ${current.narration}`);
+    if (genericPageLoad && isInteraction(next) && next.start_seconds - current.start_seconds < 1.25) {
+      segments.splice(index, 1);
+      continue;
+    }
+    if (current.end_seconds > next.start_seconds) current.end_seconds = next.start_seconds;
+    index++;
+  }
+  return segments;
 }
 
 async function analyze(req, res) {
@@ -75,7 +98,8 @@ async function analyze(req, res) {
   }
 
   const language = String(input.language || "English").slice(0, 40);
-  const prompt = `You write concise, accurate voiceover scripts for screen-recording tutorials. Inspect the frames in chronological order. Their timestamps in seconds are: ${frames.map((f) => Number(f.timestamp_seconds).toFixed(2)).join(", ")}. Match the images to timestamps in that order. Infer only actions visible or strongly supported by the sequence. Do not invent clicks, typing, results, or UI labels. When a distinct user action is visible, give it its own narration step instead of merging it into nearby navigation or loading. Name the visible button or control when legible. A cursor hover alone is not proof of a click. Combine only frames that show the same continuous action. Write natural spoken narration in ${language}. Return only JSON with this exact shape: {"segments":[{"start_seconds":0,"end_seconds":4,"action":"Short visible action","narration":"Words to speak","evidence_frame_seconds":0}]}. Use source-video seconds, keep segments chronological and non-overlapping, and keep narration short enough to fit its source range. Video duration: ${duration.toFixed(2)} seconds.`;
+  const frameTimeline = frames.map((frame) => `${Number(frame.timestamp_seconds).toFixed(2)}s (visual-change ${Number(frame.visual_change_score || 0).toFixed(3)})`).join(", ");
+  const prompt = `You write concise, accurate voiceover scripts for screen-recording tutorials. Inspect the frames in chronological order. Frame timestamps and local visual-change scores are: ${frameTimeline}. The score is pixel change between nearby locally sampled frames; it can indicate cursor movement or a UI transition, but is not proof of a click by itself. Match each image to its exact timestamp. Infer only actions visible or strongly supported by the sequence. Do not invent clicks, typing, results, or UI labels. Give every distinct user action its own narration step and name the visible control when legible. For click/select/type actions, set start_seconds to the earliest selected frame that supports the interaction, and set evidence_frame_seconds to that same frame. If a click leads to a delayed page transition, do not timestamp the click at the later destination/workspace frame: use the earlier interaction cue, supported by the later transition. A cursor merely resting over a control is not proof unless the subsequent screen sequence supports that action. Do not use the midpoint of a long loading interval as the click time. Keep page-load commentary brief; do not add generic filler such as “Once the page loads...” when the user performs another action as soon as the page appears. Do not let a page-load narration delay or overlap the next action; omit unimportant waiting narration if it cannot fit before that action. Use separate steps for the click and a later workspace-ready state only when both are useful. Write natural spoken narration in ${language}, concise enough to fit before the next distinct action. Return only JSON with this exact shape: {"segments":[{"start_seconds":0,"end_seconds":4,"action":"Short visible action","narration":"Words to speak","evidence_frame_seconds":0}]}. Keep source-video timestamps chronological and segment ranges non-overlapping. Video duration: ${duration.toFixed(2)} seconds.`;
   const provider = String(input.provider || process.env.AI_PROVIDER || (process.env.OLLAMA_API_KEY ? "ollama" : process.env.GEMINI_API_KEY ? "gemini" : "huggingface"));
   let url;
   let headers = { "content-type": "application/json" };
@@ -86,7 +110,7 @@ async function analyze(req, res) {
     headers["x-goog-api-key"] = process.env.GEMINI_API_KEY;
     const parts = [{ text: prompt }];
     for (const frame of frames) {
-      parts.push({ text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds.` });
+      parts.push({ text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds; visual-change score ${Number(frame.visual_change_score || 0).toFixed(3)}.` });
       parts.push({ inline_data: { mime_type: "image/jpeg", data: frame.data } });
     }
     body = { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } };
@@ -102,7 +126,7 @@ async function analyze(req, res) {
     headers.authorization = `Bearer ${process.env.HF_TOKEN}`;
     const content = [{ type: "text", text: prompt }];
     for (const frame of frames) {
-      content.push({ type: "text", text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds.` });
+      content.push({ type: "text", text: `Frame at ${Number(frame.timestamp_seconds).toFixed(2)} seconds; visual-change score ${Number(frame.visual_change_score || 0).toFixed(3)}.` });
       content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${frame.data}` } });
     }
     body = { model: huggingFaceModel, messages: [{ role: "user", content }], temperature: 0.2 };
@@ -121,7 +145,7 @@ async function analyze(req, res) {
     if (!text) return send(res, 502, { error: `${provider} returned an empty script.` });
     const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
     const usedModel = provider === "gemini" ? geminiModel : provider === "ollama" ? ollamaModel : huggingFaceModel;
-    return send(res, 200, { segments: normalizedSegments(parsed.segments, duration), provider, model: usedModel });
+    return send(res, 200, { segments: normalizedSegments(parsed.segments, duration, frames), provider, model: usedModel });
   } catch (error) {
     return send(res, 502, { error: error.message || "Could not analyze these frames." });
   }
