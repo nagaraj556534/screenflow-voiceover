@@ -344,15 +344,45 @@ async function downloadSyncedWav() {
     const frameCount = Math.max(1, Math.ceil(videoDuration * sampleRate));
     decodeContext = new AudioContext();
     const offline = new OfflineAudioContext(1, frameCount, sampleRate);
+    const decodedClips = [];
     for (const segment of segments) {
-      if (segment.start_seconds >= videoDuration) continue;
       const response = await fetch(segment.audioUrl);
       const encoded = await response.arrayBuffer();
       const decoded = await decodeContext.decodeAudioData(encoded);
+      decodedClips.push(decoded);
+    }
+
+    const interactionPattern = /\b(type|typed|typing|select|selected|click|clicked|clicking|tap|tapped|press|pressed|choose|chosen|drag|dropped|submit|submitted)\b/i;
+    let previousVoiceEnd = 0;
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index];
+      const clip = decodedClips[index];
+      const isActionInstruction = interactionPattern.test(String(segment.action || ""));
+      let targetEnd;
+      if (isActionInstruction) {
+        // Speak the instruction before the visible click/type/select so it is
+        // finished while the user is still looking at the screen being acted on.
+        targetEnd = Number(segment.start_seconds) || 0;
+      } else {
+        // State narration belongs in its visible interval and must finish by
+        // the next step boundary.
+        const nextAction = segments.slice(index + 1).find((item) => interactionPattern.test(String(item.action || "")));
+        targetEnd = Math.min(Number(segment.end_seconds) || videoDuration, nextAction ? Number(nextAction.start_seconds) : videoDuration);
+      }
+      targetEnd = Math.max(previousVoiceEnd, Math.min(videoDuration, targetEnd));
+      const available = Math.max(0, targetEnd - previousVoiceEnd);
+      const playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
+      const scheduledDuration = clip.duration / playbackRate;
+      const startAt = Math.max(previousVoiceEnd, targetEnd - scheduledDuration);
       const source = offline.createBufferSource();
-      source.buffer = decoded;
+      source.buffer = clip;
+      source.playbackRate.value = playbackRate;
       source.connect(offline.destination);
-      source.start(Math.max(0, Number(segment.start_seconds) || 0));
+      if (targetEnd > startAt) {
+        source.start(startAt);
+        if (startAt + scheduledDuration > targetEnd) source.stop(targetEnd);
+      }
+      previousVoiceEnd = targetEnd;
     }
     const rendered = await offline.startRendering();
     const wav = encodeMonoWav(rendered);
@@ -362,7 +392,7 @@ async function downloadSyncedWav() {
     link.download = "screenflow-voiceover-synced.wav";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    setVoiceoverStatus("Synced WAV downloaded. Voice clips start at their narration timestamps and the file matches the video duration.", "success");
+    setVoiceoverStatus("Synced WAV downloaded. Action instructions finish at their timestamps; state narration stays within its screen interval.", "success");
   } catch (error) {
     setVoiceoverStatus(error.message || "Could not assemble the synced WAV in this browser.", "error");
   } finally {
