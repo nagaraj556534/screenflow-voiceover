@@ -4,6 +4,15 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+try {
+  const envFile = await readFile(join(root, ".env"), "utf8");
+  for (const line of envFile.split(/\r?\n/)) {
+    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (match && process.env[match[1]] === undefined) process.env[match[1]] = match[2].replace(/^(?:"(.*)"|'(.*)')$/, (_, doubleQuoted, singleQuoted) => doubleQuoted ?? singleQuoted);
+  }
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
 const port = Number(process.env.PORT || 4173);
 const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const mime = {
