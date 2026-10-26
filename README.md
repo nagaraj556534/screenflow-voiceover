@@ -2,6 +2,27 @@
 
 Turn a screen recording into an editable, step-by-step tutorial with narration aligned to the footage.
 
+## Current MVP
+
+- Upload a local video and preview it in the browser.
+- Sample up to 12 frames locally and show the evidence frames with timestamps.
+- Send only those still frames to the configured Gemini model for a timestamped script draft.
+- Edit narration and source-video start/end times, add or remove steps, and download the script as JSON.
+
+AI analysis requires a Gemini API key on the local Node server. The browser never receives the key. AI voice generation and final video rendering are the next milestone; they are not implemented yet.
+
+## Run locally
+
+Requires Node.js 20 or newer.
+
+```powershell
+Copy-Item .env.example .env
+# Edit .env and add your Gemini API key
+npm start
+```
+
+Open http://localhost:4173. Get an API key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env` private; it is ignored by Git.
+
 ## Intended workflow
 
 1. Upload a screen recording.
@@ -18,12 +39,6 @@ Every narration step keeps separate values for its source-video start/end and ge
 ## Product boundaries
 
 This is an independent implementation of the publicly documented workflow. VideoMule's private prompts, model choices, and backend algorithms are unknown and are not copied. Cursor events may improve action detection and zoom behavior, but narration analysis must also work with an ordinary uploaded video.
-
-## First milestone
-
-Build a local-first vertical slice: upload → sampled-frame analysis → editable timestamped script → per-step speech generation → synchronized preview/export.
-
-Provider adapters should remain replaceable. Credentials belong in local environment configuration and must never be committed. Recordings and generated media should be ignored by Git.
 
 ## Reverse-engineering notes
 
