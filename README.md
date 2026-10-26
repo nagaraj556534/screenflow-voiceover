@@ -5,7 +5,7 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 ## Current MVP
 
 - Upload a local video and preview it in the browser.
-- Compare nearby frames locally in up to 32 time windows, select visually active moments, and send at most 32 evidence frames for analysis.
+- Compare nearby frames locally, send up to 32 evidence frames with extra coverage around cursor/UI changes, and anchor page states and actions to their visible evidence timestamps.
 - Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON. Interaction timestamps use the closest selected evidence frame, with extra guidance to separate clicks from delayed page loads and omit filler narration.
 - Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download one WAV timeline. Action instructions are scheduled to finish at their action timestamp; screen-state narration stays within its visible interval.
