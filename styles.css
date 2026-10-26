@@ -116,6 +116,17 @@ h1 span { color: #929bb0; }
 .error-box { margin: 0 0 10px; padding: 9px 11px; border: 1px solid #76444d; border-radius: 6px; color: #ffbbc4; background: #301c28; font-size: 10px; line-height: 1.5; }
 .provider-footnote { margin: 9px 0 0; color: #7e899e; font-size: 9px; text-align: center; }
 .provider-footnote code { color: #b1a5f7; font: 9px var(--mono); }
+.voiceover-panel { margin: 8px 0 12px; padding: 13px; border: 1px solid #343f57; border-radius: 8px; background: #131a29; }
+.voiceover-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.voiceover-head p, .voiceover-status { margin: 5px 0 0; color: #8d9ab1; font-size: 9px; line-height: 1.5; }
+.voice-choice { display: grid; gap: 5px; color: #aebbd2; font: 9px var(--mono); letter-spacing: .08em; }
+.voice-choice select { min-width: 150px; padding: 7px 8px; border: 1px solid #354158; border-radius: 5px; color: #e7eaf3; background: #20283a; font: 10px var(--sans); }
+.voiceover-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.voiceover-actions .button { font-size: 10px; }
+.voiceover-actions .button:disabled { opacity: .45; cursor: not-allowed; }
+.voiceover-status[data-state="error"] { color: #ffbbc4; }
+.voiceover-status[data-state="success"] { color: #8ce0d2; }
+.generated-audio { display: block; width: 100%; height: 32px; margin-top: 8px; }
 footer { display: flex; justify-content: space-between; padding: 22px 2px 27px; color: #748095; font-size: 10px; }
 #frameCanvas { display: none; }
 [hidden] { display: none !important; }
