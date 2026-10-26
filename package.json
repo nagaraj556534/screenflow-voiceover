@@ -1,0 +1,14 @@
+{
+  "name": "screenflow-voiceover",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Draft timestamped narration from screen recordings and review it against the video.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
+
