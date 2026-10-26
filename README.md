@@ -8,7 +8,7 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 - Compare nearby frames locally in up to 32 time windows, select visually active moments, and send at most 32 evidence frames for analysis.
 - Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON. Interaction timestamps use the closest selected evidence frame, with extra guidance to separate clicks from delayed page loads and omit filler narration.
-- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download one WAV mixed at the edited source-video start times.
+- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download one WAV timeline. Action instructions are scheduled to finish at their action timestamp; screen-state narration stays within its visible interval.
 
 AI credentials stay on the local Node server; the browser never receives a key. Ollama Cloud uses Gemma 4 31B for image understanding by default. ElevenLabs speech is generated only after clicking the voiceover button, and its output is aligned to the edited source-video start times. The synced WAV is an audio track that can be placed beside the original video in an editor; final video rendering is not implemented yet.
 
