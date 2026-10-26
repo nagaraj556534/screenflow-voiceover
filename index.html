@@ -43,6 +43,11 @@
               <div id="emptyScript" class="empty-script"><div class="empty-wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><p>Your timestamped narration steps<br />will appear here.</p><small>Upload a video to get started.</small></div>
               <div id="segmentList" class="segment-list" hidden></div>
               <div id="scriptActions" class="script-actions" hidden><button id="addStep" class="button ghost">＋ Add a step</button><button id="downloadScript" class="text-button">Download script ↓</button></div>
+              <section id="voiceoverPanel" class="voiceover-panel" hidden aria-label="Generate voiceover">
+                <div class="voiceover-head"><div><div class="section-label">AI VOICEOVER</div><p id="voiceoverEstimate">Uses ElevenLabs credits when you generate audio.</p></div><label class="voice-choice">VOICE<select id="voiceChoice"><option value="rachel">Rachel · prebuilt voice</option></select></label></div>
+                <div class="voiceover-actions"><button id="generateVoiceover" class="button secondary">Generate voiceover</button><button id="downloadSyncedWav" class="button ghost" disabled>Download synced WAV ↓</button></div>
+                <p id="voiceoverStatus" class="voiceover-status" role="status">Audio is generated only when you click the button.</p>
+              </section>
               <div id="errorBox" class="error-box" role="alert" hidden></div>
               <button id="analyzeButton" class="button primary" disabled><span class="sparkle">✦</span><span id="analyzeLabel">Analyze video &amp; draft script</span><span class="button-arrow">→</span></button>
               <p class="provider-footnote" id="providerHelp">Ollama Cloud uses your server-side key and Gemma 4 vision model. Add <code>OLLAMA_API_KEY</code> to <code>.env</code>.</p>
