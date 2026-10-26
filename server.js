@@ -1,6 +1,11 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { readFile, mkdir, rm, stat } from "node:fs/promises";
+import { createWriteStream, createReadStream } from "node:fs";
+import { spawn } from "node:child_process";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { tmpdir } from "node:os";
+import { basename, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -14,6 +19,10 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 const port = Number(process.env.PORT || 4173);
+const renderRoot = join(tmpdir(), "screenflow-voiceover-renders");
+const renderJobs = new Map();
+const maxVideoBytes = 1024 * 1024 * 1024;
+const maxAudioBytes = 300 * 1024 * 1024;
 const geminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const ollamaModel = process.env.OLLAMA_MODEL || "gemma4:31b";
 const huggingFaceModel = process.env.HF_MODEL || "Qwen/Qwen2.5-VL-3B-Instruct";
@@ -28,6 +37,108 @@ const mime = {
 function send(res, status, body, type = "application/json; charset=utf-8") {
   res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
   res.end(type.startsWith("application/json") ? JSON.stringify(body) : body);
+}
+
+function validRenderId(value) { return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || "")); }
+
+function runProcess(command, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk.toString()).slice(-12000); });
+    child.once("error", reject);
+    child.once("close", (code) => code === 0 ? resolve() : reject(new Error(stderr.trim().split(/\r?\n/).slice(-5).join(" ") || `${command} exited with code ${code}.`)));
+  });
+}
+
+async function uploadRenderFile(req, res, kind) {
+  const id = req.headers["x-render-id"];
+  if (!validRenderId(id)) return send(res, 400, { error: "Invalid render session." });
+  const limit = kind === "video" ? maxVideoBytes : maxAudioBytes;
+  const jobDir = join(renderRoot, id);
+  const extension = String(req.headers["x-file-ext"] || "").match(/^(mp4|webm|mov|m4v)$/i)?.[0] || "mp4";
+  const name = kind === "video" ? `source.${extension.toLowerCase()}` : "voiceover.wav";
+  await mkdir(jobDir, { recursive: true });
+  let bytes = 0;
+  const limiter = new Transform({ transform(chunk, encoding, callback) { bytes += chunk.length; callback(bytes > limit ? new Error(`${kind} exceeds the ${kind === "video" ? "1 GB" : "300 MB"} upload limit.`) : null, chunk); } });
+  try {
+    await pipeline(req, limiter, createWriteStream(join(jobDir, name), { flags: "w" }));
+    if (!bytes) throw new Error(`${kind} upload is empty.`);
+    renderJobs.set(id, { ...(renderJobs.get(id) || {}), [kind]: join(jobDir, name) });
+    return send(res, 200, { uploaded: kind, bytes });
+  } catch (error) {
+    await rm(join(jobDir, name), { force: true }).catch(() => {});
+    return send(res, error.message.includes("limit") ? 413 : 400, { error: error.message || `${kind} upload failed.` });
+  }
+}
+
+async function renderVideo(req, res) {
+  let input;
+  try { input = await readJson(req); } catch (error) { return send(res, error.status || 400, { error: error.message || "Invalid render request." }); }
+  const { id } = input;
+  if (!validRenderId(id)) return send(res, 400, { error: "Invalid render session." });
+  const job = renderJobs.get(id);
+  if (!job?.video || !job?.audio) return send(res, 400, { error: "Upload the source video and synced voice track first." });
+  const duration = Number(input.video_duration_seconds);
+  const outputDuration = Number(input.output_duration_seconds);
+  const holds = input.holds;
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 86400 || !Number.isFinite(outputDuration) || outputDuration < duration || outputDuration > duration + 3600 || !Array.isArray(holds) || holds.length > 500) return send(res, 400, { error: "Invalid video timing data." });
+  let cursor = 0;
+  const holdMap = new Map();
+  for (const hold of holds) {
+    const at = Number(hold.time_seconds), seconds = Number(hold.duration_seconds);
+    if (!Number.isFinite(at) || !Number.isFinite(seconds) || at < cursor || at > duration || seconds <= 0 || seconds > 3600) return send(res, 400, { error: "Frame hold data is invalid or out of order." });
+    holdMap.set(at, (holdMap.get(at) || 0) + seconds);
+    cursor = at;
+  }
+  const total = duration + [...holdMap.values()].reduce((sum, seconds) => sum + seconds, 0);
+  if (Math.abs(total - outputDuration) > 0.15) return send(res, 400, { error: "Frame hold timing does not match the output duration." });
+  const jobDir = join(renderRoot, id);
+  const output = join(jobDir, "screenflow-voiceover.mp4");
+  try {
+    const streams = JSON.parse((await new Promise((resolve, reject) => {
+      const ffprobe = process.env.FFPROBE_PATH || (process.platform === "win32" ? "C:\\ffmpeg\\bin\\ffprobe.exe" : "ffprobe");
+      const child = spawn(ffprobe, ["-v", "error", "-show_entries", "stream=codec_type", "-of", "json", job.video], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = "";
+      child.stdout.on("data", (chunk) => { out += chunk.toString(); }); child.stderr.on("data", (chunk) => { err += chunk.toString(); });
+      child.once("error", reject); child.once("close", (code) => code === 0 ? resolve(out) : reject(new Error(err || "Could not inspect the uploaded video.")));
+    }))).streams || [];
+    const hasAudio = streams.some((stream) => stream.codec_type === "audio");
+    const ffmpeg = process.env.FFMPEG_PATH || (process.platform === "win32" ? "C:\\ffmpeg\\bin\\ffmpeg.exe" : "ffmpeg");
+    const boundaries = [...new Set([0, duration, ...holdMap.keys()])].sort((a, b) => a - b);
+    const pieces = [];
+    for (let index = 1; index < boundaries.length; index++) {
+      const start = boundaries[index - 1], end = boundaries[index];
+      if (end - start > 0.005) pieces.push({ start, end, hold: holdMap.get(end) || 0 });
+    }
+    if (!pieces.length) pieces.push({ start: 0, end: duration, hold: holdMap.get(duration) || 0 });
+    if (holdMap.has(0)) pieces[0].holdAtStart = holdMap.get(0);
+    const filters = [];
+    filters.push(`[0:v]split=${pieces.length}${pieces.map((_, index) => `[src${index}]`).join("")}`);
+    pieces.forEach((part, index) => {
+      const startPad = part.holdAtStart ? `tpad=start_mode=clone:start_duration=${part.holdAtStart.toFixed(4)},` : "";
+      const endPad = part.hold ? `tpad=stop_mode=clone:stop_duration=${part.hold.toFixed(4)},` : "";
+      filters.push(`[src${index}]trim=start=${part.start.toFixed(4)}:end=${part.end.toFixed(4)},setpts=PTS-STARTPTS,${startPad}${endPad}fps=30,format=yuv420p[v${index}]`);
+    });
+    filters.push(`${pieces.map((_, index) => `[v${index}]`).join("")}concat=n=${pieces.length}:v=1:a=0[outv]`);
+    if (hasAudio) filters.push("[0:a:0]volume=0.25[original];[original][1:a:0]amix=inputs=2:duration=longest:normalize=0[aout]");
+    const args = ["-y", "-i", job.video, "-i", job.audio, "-filter_complex", filters.join(";"), "-map", "[outv]", "-map", hasAudio ? "[aout]" : "1:a:0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", outputDuration.toFixed(3), output];
+    await runProcess(ffmpeg, args);
+    const outputStat = await stat(output);
+    if (!outputStat.size) throw new Error("FFmpeg produced an empty video.");
+    renderJobs.set(id, { ...job, output });
+    setTimeout(() => { rm(jobDir, { recursive: true, force: true }).catch(() => {}); renderJobs.delete(id); }, 10 * 60 * 1000).unref?.();
+    return send(res, 200, { download_url: `/api/render/download/${id}` });
+  } catch (error) {
+    return send(res, 500, { error: `${error.message || "MP4 render failed."} Check FFmpeg/FFprobe installation and PATH.` });
+  }
+}
+
+async function downloadRender(req, res, id) {
+  const job = validRenderId(id) ? renderJobs.get(id) : null;
+  if (!job?.output) return send(res, 404, { error: "Rendered video expired or not found. Export again." });
+  res.writeHead(200, { "content-type": "video/mp4", "content-length": String((await stat(job.output)).size), "content-disposition": 'attachment; filename="screenflow-voiceover.mp4"', "cache-control": "no-store" });
+  createReadStream(job.output).pipe(res);
 }
 
 async function readJson(req) {
@@ -199,6 +310,11 @@ async function generateVoiceover(req, res) {
 const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/api/analyze") return analyze(req, res);
   if (req.method === "POST" && req.url === "/api/voiceover") return generateVoiceover(req, res);
+  if (req.method === "POST" && req.url === "/api/render/upload/video") return uploadRenderFile(req, res, "video");
+  if (req.method === "POST" && req.url === "/api/render/upload/audio") return uploadRenderFile(req, res, "audio");
+  if (req.method === "POST" && req.url === "/api/render") return renderVideo(req, res);
+  const downloadMatch = req.method === "GET" && req.url.match(/^\/api\/render\/download\/([0-9a-f-]+)$/i);
+  if (downloadMatch) return downloadRender(req, res, downloadMatch[1]);
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Method not allowed." });
   const requested = req.url === "/" ? "/index.html" : decodeURIComponent(req.url.split("?")[0]);
   const path = normalize(join(root, requested));
@@ -213,4 +329,3 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, () => console.log(`ScreenFlow Voiceover listening on http://localhost:${port}`));
-
