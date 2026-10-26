@@ -64,7 +64,9 @@ function seekTo(time) {
 }
 
 async function sampleFrames() {
-  const count = Math.min(12, Math.max(3, Math.ceil(videoDuration / 8)));
+  // Roughly one frame per second catches short UI transitions and clicks that
+  // sparse sampling can skip, while bounding provider image usage for long clips.
+  const count = Math.min(32, Math.max(8, Math.ceil(videoDuration / 0.9)));
   const timestamps = Array.from({ length: count }, (_, i) => videoDuration * (i + 0.5) / count);
   const output = [];
   const originalTime = video.currentTime;
