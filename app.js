@@ -6,10 +6,13 @@ const context = canvas.getContext("2d", { willReadFrequently: false });
 const motionCanvas = document.createElement("canvas");
 const motionContext = motionCanvas.getContext("2d", { willReadFrequently: true });
 let videoUrl = null;
+let originalVideoFile = null;
 let frames = [];
 let segments = [];
 let videoDuration = 0;
 let generatingVoiceover = false;
+let renderingVideo = false;
+let syncedTimeline = null;
 
 function clearVoiceoverAudio() {
   for (const segment of segments) if (segment.audioUrl) URL.revokeObjectURL(segment.audioUrl);
@@ -34,6 +37,7 @@ function updateVoiceoverPanel() {
     ? `Generate remaining voiceover (${pending.length})`
     : "Generate voiceover";
   $("#downloadSyncedWav").disabled = generatingVoiceover || !segments.length || pending.length > 0;
+  $("#exportVideo").disabled = generatingVoiceover || renderingVideo || !originalVideoFile || !segments.length || pending.length > 0;
 }
 
 function setError(message = "") {
@@ -60,6 +64,8 @@ function onFile(file) {
   if (!file.type.startsWith("video/")) return setError("Choose a video file to continue.");
   if (file.size > 1024 * 1024 * 1024) return setError("This first version supports videos up to 1 GB.");
   setError();
+  originalVideoFile = file;
+  syncedTimeline = null;
   if (videoUrl) URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(file);
   video.src = videoUrl;
@@ -212,8 +218,8 @@ function renderSegments() {
     const dash = document.createElement("span"); dash.textContent = "—";
     const end = document.createElement("input");
     end.type = "number"; end.min = "0"; end.max = String(videoDuration); end.step = "0.1"; end.value = segment.end_seconds; end.setAttribute("aria-label", `Step ${index + 1} end time in seconds`);
-    start.addEventListener("change", () => { segment.start_seconds = Math.max(0, Math.min(videoDuration, Number(start.value))); start.value = segment.start_seconds; });
-    end.addEventListener("change", () => { segment.end_seconds = Math.max(Number(start.value), Math.min(videoDuration, Number(end.value))); end.value = segment.end_seconds; });
+    start.addEventListener("change", () => { segment.start_seconds = Math.max(0, Math.min(videoDuration, Number(start.value))); start.value = segment.start_seconds; syncedTimeline = null; });
+    end.addEventListener("change", () => { segment.end_seconds = Math.max(Number(start.value), Math.min(videoDuration, Number(end.value))); end.value = segment.end_seconds; syncedTimeline = null; });
     times.append(start, dash, end);
     head.append(number, times);
     const action = document.createElement("div");
@@ -224,6 +230,7 @@ function renderSegments() {
     narration.setAttribute("aria-label", `Narration for step ${index + 1}`);
     narration.addEventListener("input", () => {
       segment.narration = narration.value;
+      syncedTimeline = null;
       if (segment.audioUrl) {
         URL.revokeObjectURL(segment.audioUrl);
         segment.audioUrl = null;
@@ -239,6 +246,7 @@ function renderSegments() {
     remove.addEventListener("click", () => {
       if (segment.audioUrl) URL.revokeObjectURL(segment.audioUrl);
       segments.splice(index, 1);
+      syncedTimeline = null;
       renderSegments();
     });
     actions.append(remove);
@@ -324,7 +332,8 @@ async function generateVoiceover() {
       renderSegments();
       updateVoiceoverPanel();
     }
-    setVoiceoverStatus("Voiceover ready. Each step has its own preview; the synced WAV uses the edited start times and video duration.", "success");
+  syncedTimeline = null;
+  setVoiceoverStatus("Voiceover ready. Export the MP4 to hold a screen when its narration needs more time.", "success");
   } catch (error) {
     setVoiceoverStatus(error.message || "Could not generate voiceover.", "error");
   } finally {
@@ -361,17 +370,12 @@ function encodeMonoWav(audioBuffer) {
   return new Blob([output], { type: "audio/wav" });
 }
 
-async function downloadSyncedWav() {
-  if (segments.some((segment) => !segment.audioUrl)) return;
-  const button = $("#downloadSyncedWav");
-  button.disabled = true;
-  setVoiceoverStatus("Laying each voice clip onto the video timeline…");
+async function buildSyncedTimeline() {
+  if (segments.some((segment) => !segment.audioUrl)) throw new Error("Generate audio for every narration step first.");
   let decodeContext;
   try {
     const sampleRate = 22050;
-    const frameCount = Math.max(1, Math.ceil(videoDuration * sampleRate));
     decodeContext = new AudioContext();
-    const offline = new OfflineAudioContext(1, frameCount, sampleRate);
     const decodedClips = [];
     for (const segment of segments) {
       const response = await fetch(segment.audioUrl);
@@ -381,56 +385,98 @@ async function downloadSyncedWav() {
     }
 
     const interactionPattern = /\b(type|typed|typing|select|selected|click|clicked|clicking|tap|tapped|press|pressed|choose|chosen|drag|dropped|submit|submitted)\b/i;
+    const holds = [];
+    let cumulativeHold = 0;
     let previousVoiceEnd = 0;
+    const schedule = [];
     for (let index = 0; index < segments.length; index++) {
       const segment = segments[index];
       const clip = decodedClips[index];
       const isActionInstruction = interactionPattern.test(String(segment.action || ""));
-      let targetEnd;
-      let startAt;
-      let playbackRate;
-      let scheduledDuration;
-      if (isActionInstruction) {
-        // Speak the instruction before the visible click/type/select so it is
-        // finished while the user is still looking at the screen being acted on.
-        targetEnd = Math.max(0, Math.min(videoDuration, Number(segment.start_seconds) || 0));
-        const available = Math.max(0, targetEnd - previousVoiceEnd);
-        playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
-        scheduledDuration = clip.duration / playbackRate;
-        startAt = Math.max(0, targetEnd - scheduledDuration);
-      } else {
-        // Start state narration as soon as the new screen is visible, while
-        // keeping it inside that screen's interval before the next action.
-        const nextAction = segments.slice(index + 1).find((item) => interactionPattern.test(String(item.action || "")));
-        targetEnd = Math.min(Number(segment.end_seconds) || videoDuration, nextAction ? Number(nextAction.start_seconds) : videoDuration);
-        startAt = Math.max(previousVoiceEnd, Math.min(videoDuration, Number(segment.start_seconds) || 0));
-        const available = Math.max(0, targetEnd - startAt);
-        playbackRate = available > 0 ? Math.max(1, Math.min(1.3, clip.duration / available)) : 1;
-        scheduledDuration = clip.duration / playbackRate;
+      const start = Math.max(0, Math.min(videoDuration, Number(segment.start_seconds) || 0));
+      const end = Math.max(start, Math.min(videoDuration, Number(segment.end_seconds) || videoDuration));
+      const mappedStart = start + cumulativeHold;
+      const mappedEnd = end + cumulativeHold;
+      // Action instructions end at the action timestamp. If there is not
+      // enough pre-roll, pause on that frame until the instruction finishes.
+      const speechStart = isActionInstruction
+        ? Math.max(previousVoiceEnd, mappedStart - clip.duration)
+        : Math.max(previousVoiceEnd, mappedStart);
+      const voiceEnd = speechStart + clip.duration;
+      const holdAt = isActionInstruction ? start : end;
+      const holdDuration = Math.max(0, voiceEnd - (isActionInstruction ? mappedStart : mappedEnd));
+      if (holdDuration > 0.05) {
+        holds.push({ time_seconds: holdAt, duration_seconds: holdDuration });
+        cumulativeHold += holdDuration;
       }
+      schedule.push({ clip, start: speechStart });
+      previousVoiceEnd = voiceEnd;
+    }
+    const outputDuration = videoDuration + cumulativeHold;
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(outputDuration * sampleRate)), sampleRate);
+    for (const { clip, start } of schedule) {
       const source = offline.createBufferSource();
       source.buffer = clip;
-      source.playbackRate.value = playbackRate;
       source.connect(offline.destination);
-      if (targetEnd > startAt) {
-        source.start(startAt);
-        if (startAt + scheduledDuration > targetEnd) source.stop(targetEnd);
-      }
-      previousVoiceEnd = Math.max(previousVoiceEnd, Math.min(targetEnd, startAt + scheduledDuration));
+      source.start(start);
     }
     const rendered = await offline.startRendering();
-    const wav = encodeMonoWav(rendered);
+    return { wav: encodeMonoWav(rendered), holds, outputDuration };
+  } finally {
+    if (decodeContext && decodeContext.state !== "closed") await decodeContext.close();
+  }
+}
+
+async function downloadSyncedWav() {
+  if (segments.some((segment) => !segment.audioUrl)) return;
+  const button = $("#downloadSyncedWav");
+  button.disabled = true;
+  setVoiceoverStatus("Laying each voice clip onto the timeline, adding silence for frame holds…");
+  try {
+    syncedTimeline = await buildSyncedTimeline();
+    const wav = syncedTimeline.wav;
     const url = URL.createObjectURL(wav);
     const link = document.createElement("a");
     link.href = url;
     link.download = "screenflow-voiceover-synced.wav";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    setVoiceoverStatus("Synced WAV downloaded. Action instructions finish at their timestamps; state narration stays within its screen interval.", "success");
+    const holdCount = syncedTimeline.holds.length;
+    setVoiceoverStatus(`Synced WAV downloaded${holdCount ? ` with ${holdCount} screen hold${holdCount === 1 ? "" : "s"} (${syncedTimeline.outputDuration.toFixed(1)}s total)` : "; no extra holds were needed"}.`, "success");
   } catch (error) {
     setVoiceoverStatus(error.message || "Could not assemble the synced WAV in this browser.", "error");
   } finally {
-    if (decodeContext && decodeContext.state !== "closed") await decodeContext.close();
+    updateVoiceoverPanel();
+  }
+}
+
+async function exportVideoWithHolds() {
+  if (!originalVideoFile || segments.some((segment) => !segment.audioUrl) || renderingVideo) return;
+  renderingVideo = true;
+  updateVoiceoverPanel();
+  try {
+    setVoiceoverStatus("Preparing the synced voice track and screen holds…");
+    syncedTimeline = await buildSyncedTimeline();
+    const id = crypto.randomUUID();
+    for (const [kind, blob, name] of [["video", originalVideoFile, originalVideoFile.name], ["audio", syncedTimeline.wav, "voiceover.wav"]]) {
+      setVoiceoverStatus(`Sending ${kind} to the local renderer…`);
+      const extension = kind === "video" ? name.split(".").pop().toLowerCase() : "wav";
+      const response = await fetch(`/api/render/upload/${kind}`, { method: "POST", headers: { "x-render-id": id, "x-file-ext": extension }, body: blob });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${kind} upload failed (${response.status}).`);
+    }
+    setVoiceoverStatus("Rendering MP4 locally with held frames…");
+    const response = await fetch("/api/render", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, video_duration_seconds: videoDuration, output_duration_seconds: syncedTimeline.outputDuration, holds: syncedTimeline.holds }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `MP4 render failed (${response.status}).`);
+    const link = document.createElement("a");
+    link.href = result.download_url;
+    link.download = "screenflow-voiceover.mp4";
+    link.click();
+    setVoiceoverStatus(`MP4 exported with ${syncedTimeline.holds.length} screen hold${syncedTimeline.holds.length === 1 ? "" : "s"}. The exported video is ${syncedTimeline.outputDuration.toFixed(1)}s.`, "success");
+  } catch (error) {
+    setVoiceoverStatus(error.message || "Could not export the MP4.", "error");
+  } finally {
+    renderingVideo = false;
     updateVoiceoverPanel();
   }
 }
@@ -440,12 +486,14 @@ $("#replaceVideo").addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => onFile(fileInput.files?.[0]));
 $("#analyzeButton").addEventListener("click", analyze);
 $("#addStep").addEventListener("click", () => {
+  syncedTimeline = null;
   segments.push({ id: crypto.randomUUID(), start_seconds: 0, end_seconds: Math.min(5, videoDuration), action: "New step", narration: "Write narration for this step." });
   renderSegments();
 });
 $("#downloadScript").addEventListener("click", downloadScript);
 $("#generateVoiceover").addEventListener("click", generateVoiceover);
 $("#downloadSyncedWav").addEventListener("click", downloadSyncedWav);
+$("#exportVideo").addEventListener("click", exportVideoWithHolds);
 $("#provider").addEventListener("change", () => {
   const help = {
     ollama: `Ollama Cloud uses your server-side key and Gemma 4 vision model. Add OLLAMA_API_KEY to .env.`,
@@ -463,4 +511,3 @@ $("#dropzone").addEventListener("click", (event) => { if (event.target === $("#d
 $("#dropzone").addEventListener("dragover", (event) => { event.preventDefault(); $("#dropzone").classList.add("dragover"); });
 $("#dropzone").addEventListener("dragleave", () => $("#dropzone").classList.remove("dragover"));
 $("#dropzone").addEventListener("drop", (event) => { event.preventDefault(); $("#dropzone").classList.remove("dragover"); onFile(event.dataTransfer.files?.[0]); });
-
