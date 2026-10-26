@@ -1,0 +1,199 @@
+const $ = (selector) => document.querySelector(selector);
+const video = $("#video");
+const fileInput = $("#videoFile");
+const canvas = $("#frameCanvas");
+const context = canvas.getContext("2d", { willReadFrequently: false });
+let videoUrl = null;
+let frames = [];
+let segments = [];
+let videoDuration = 0;
+
+function setError(message = "") {
+  const box = $("#errorBox");
+  box.textContent = message;
+  box.hidden = !message;
+}
+
+function formatTime(value) {
+  const seconds = Math.max(0, Number(value) || 0);
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+}
+
+function setBusy(busy, label = "Analyzing frames…") {
+  const button = $("#analyzeButton");
+  button.disabled = busy || !video.src;
+  $("#analyzeLabel").textContent = busy ? label : "Analyze video & draft script";
+  if (!busy) $("#samplingText").textContent = "Frame sampling happens locally. Only selected still frames are sent for script analysis.";
+}
+
+function onFile(file) {
+  if (!file) return;
+  if (!file.type.startsWith("video/")) return setError("Choose a video file to continue.");
+  if (file.size > 1024 * 1024 * 1024) return setError("This first version supports videos up to 1 GB.");
+  setError();
+  if (videoUrl) URL.revokeObjectURL(videoUrl);
+  videoUrl = URL.createObjectURL(file);
+  video.src = videoUrl;
+  video.load();
+  $("#dropzone").hidden = true;
+  $("#videoWrap").hidden = false;
+  $("#videoName").textContent = file.name;
+  $("#emptyScript").hidden = false;
+  $("#segmentList").hidden = true;
+  $("#scriptActions").hidden = true;
+  $("#frameSection").hidden = true;
+  $("#draftTag").textContent = "READY TO ANALYZE";
+  $("#stepTimeline").classList.add("active");
+  segments = [];
+  setBusy(false);
+}
+
+function seekTo(time) {
+  return new Promise((resolve, reject) => {
+    const onSeeked = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error("Could not read a frame from this video.")); };
+    const cleanup = () => {
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+    };
+    video.addEventListener("seeked", onSeeked, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    video.currentTime = Math.min(Math.max(0.05, time), Math.max(0.05, videoDuration - 0.05));
+  });
+}
+
+async function sampleFrames() {
+  const count = Math.min(12, Math.max(3, Math.ceil(videoDuration / 8)));
+  const timestamps = Array.from({ length: count }, (_, i) => videoDuration * (i + 0.5) / count);
+  const output = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    $("#samplingText").textContent = `Sampling frame ${i + 1} of ${timestamps.length} locally…`;
+    await seekTo(timestamps[i]);
+    const scale = Math.min(1, 800 / video.videoWidth);
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+    output.push({ timestamp_seconds: Number(timestamps[i].toFixed(2)), data: dataUrl.split(",")[1], preview: dataUrl });
+  }
+  video.currentTime = 0;
+  return output;
+}
+
+function renderFrames() {
+  const grid = $("#frameGrid");
+  grid.replaceChildren();
+  for (const frame of frames) {
+    const card = document.createElement("div");
+    card.className = "frame-card";
+    const image = document.createElement("img");
+    image.src = frame.preview;
+    image.alt = `Sample frame at ${formatTime(frame.timestamp_seconds)}`;
+    const time = document.createElement("span");
+    time.textContent = formatTime(frame.timestamp_seconds);
+    card.append(image, time);
+    grid.append(card);
+  }
+  $("#frameCount").textContent = `${frames.length} frames`;
+  $("#frameSection").hidden = false;
+}
+
+function renderSegments() {
+  const list = $("#segmentList");
+  list.replaceChildren();
+  segments.forEach((segment, index) => {
+    const card = document.createElement("article");
+    card.className = "segment";
+    const head = document.createElement("div");
+    head.className = "segment-head";
+    const number = document.createElement("span");
+    number.className = "segment-number";
+    number.textContent = `STEP ${String(index + 1).padStart(2, "0")}`;
+    const times = document.createElement("div");
+    times.className = "time-inputs";
+    const start = document.createElement("input");
+    start.type = "number"; start.min = "0"; start.max = String(videoDuration); start.step = "0.1"; start.value = segment.start_seconds; start.setAttribute("aria-label", `Step ${index + 1} start time in seconds`);
+    const dash = document.createElement("span"); dash.textContent = "—";
+    const end = document.createElement("input");
+    end.type = "number"; end.min = "0"; end.max = String(videoDuration); end.step = "0.1"; end.value = segment.end_seconds; end.setAttribute("aria-label", `Step ${index + 1} end time in seconds`);
+    start.addEventListener("change", () => { segment.start_seconds = Math.max(0, Math.min(videoDuration, Number(start.value))); start.value = segment.start_seconds; });
+    end.addEventListener("change", () => { segment.end_seconds = Math.max(Number(start.value), Math.min(videoDuration, Number(end.value))); end.value = segment.end_seconds; });
+    times.append(start, dash, end);
+    head.append(number, times);
+    const action = document.createElement("div");
+    action.className = "action-label";
+    action.textContent = segment.action || "Screen action";
+    const narration = document.createElement("textarea");
+    narration.value = segment.narration;
+    narration.setAttribute("aria-label", `Narration for step ${index + 1}`);
+    narration.addEventListener("input", () => { segment.narration = narration.value; });
+    const actions = document.createElement("div");
+    actions.className = "segment-actions";
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.textContent = "Remove step";
+    remove.addEventListener("click", () => { segments.splice(index, 1); renderSegments(); });
+    actions.append(remove);
+    card.append(head, action, narration, actions);
+    list.append(card);
+  });
+  list.hidden = false;
+  $("#emptyScript").hidden = segments.length > 0;
+  $("#scriptActions").hidden = segments.length === 0;
+  $("#draftTag").textContent = `${segments.length} STEPS · EDITABLE`;
+  $("#scriptTitle").textContent = segments.length ? "Review every line." : "The story, step by step.";
+}
+
+async function analyze() {
+  if (!video.src || !Number.isFinite(videoDuration)) return;
+  setError();
+  setBusy(true, "Sampling video frames…");
+  try {
+    frames = await sampleFrames();
+    renderFrames();
+    setBusy(true, "Drafting timestamped steps…");
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ duration_seconds: videoDuration, language: $("#language").value, frames: frames.map(({ timestamp_seconds, data }) => ({ timestamp_seconds, data })) }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Analysis failed.");
+    segments = result.segments;
+    renderSegments();
+    $("#stepTimeline").classList.add("active");
+  } catch (error) {
+    setError(error.message || "Something went wrong while drafting the script.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function downloadScript() {
+  const data = { title: $("#videoName").textContent, language: $("#language").value, video_duration_seconds: videoDuration, segments };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "screenflow-script.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+$("#chooseVideo").addEventListener("click", () => fileInput.click());
+$("#replaceVideo").addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => onFile(fileInput.files?.[0]));
+$("#analyzeButton").addEventListener("click", analyze);
+$("#addStep").addEventListener("click", () => {
+  segments.push({ id: crypto.randomUUID(), start_seconds: 0, end_seconds: Math.min(5, videoDuration), action: "New step", narration: "Write narration for this step." });
+  renderSegments();
+});
+$("#downloadScript").addEventListener("click", downloadScript);
+video.addEventListener("loadedmetadata", () => {
+  videoDuration = video.duration;
+  $("#analyzeButton").disabled = false;
+  $("#draftTag").textContent = `${formatTime(videoDuration)} VIDEO READY`;
+});
+$("#dropzone").addEventListener("click", (event) => { if (event.target === $("#dropzone")) fileInput.click(); });
+$("#dropzone").addEventListener("dragover", (event) => { event.preventDefault(); $("#dropzone").classList.add("dragover"); });
+$("#dropzone").addEventListener("dragleave", () => $("#dropzone").classList.remove("dragover"));
+$("#dropzone").addEventListener("drop", (event) => { event.preventDefault(); $("#dropzone").classList.remove("dragover"); onFile(event.dataTransfer.files?.[0]); });
+
