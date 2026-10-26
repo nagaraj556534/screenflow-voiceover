@@ -3,6 +3,8 @@ const video = $("#video");
 const fileInput = $("#videoFile");
 const canvas = $("#frameCanvas");
 const context = canvas.getContext("2d", { willReadFrequently: false });
+const motionCanvas = document.createElement("canvas");
+const motionContext = motionCanvas.getContext("2d", { willReadFrequently: true });
 let videoUrl = null;
 let frames = [];
 let segments = [];
@@ -49,7 +51,7 @@ function setBusy(busy, label = "Analyzing frames…") {
   const button = $("#analyzeButton");
   button.disabled = busy || !video.src;
   $("#analyzeLabel").textContent = busy ? label : "Analyze video & draft script";
-  if (!busy) $("#samplingText").textContent = "Frame sampling happens locally. Only selected still frames are sent for script analysis.";
+  if (!busy) $("#samplingText").textContent = "Nearby moments are compared locally; only selected frames are sent for script analysis.";
 }
 
 function onFile(file) {
@@ -93,22 +95,54 @@ function seekTo(time) {
 }
 
 async function sampleFrames() {
-  // Roughly one frame per second catches short UI transitions and clicks that
-  // sparse sampling can skip, while bounding provider image usage for long clips.
+  // Inspect several nearby moments locally, then send only one high-activity
+  // frame per time window. This preserves the 32-image API budget while
+  // improving timestamps around cursor movement and short UI interactions.
   const count = Math.min(32, Math.max(8, Math.ceil(videoDuration / 0.9)));
-  const timestamps = Array.from({ length: count }, (_, i) => videoDuration * (i + 0.5) / count);
+  const samplesPerWindow = 4;
+  const windowDuration = videoDuration / count;
   const output = [];
   const originalTime = video.currentTime;
+  let previousPixels = null;
   video.pause();
-  for (let i = 0; i < timestamps.length; i++) {
-    $("#samplingText").textContent = `Sampling frame ${i + 1} of ${timestamps.length} locally…`;
-    await seekTo(timestamps[i]);
-    const scale = Math.min(1, 800 / video.videoWidth);
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
-    output.push({ timestamp_seconds: Number(timestamps[i].toFixed(2)), data: dataUrl.split(",")[1], preview: dataUrl });
+  for (let windowIndex = 0; windowIndex < count; windowIndex++) {
+    let best = null;
+    for (let sampleIndex = 0; sampleIndex < samplesPerWindow; sampleIndex++) {
+      const timestamp = Math.min(videoDuration - 0.05, windowDuration * (windowIndex + (sampleIndex + 0.5) / samplesPerWindow));
+      $("#samplingText").textContent = `Finding action moments locally… ${windowIndex + 1}/${count}`;
+      await seekTo(timestamp);
+      const scale = Math.min(1, 800 / video.videoWidth);
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+
+      const probeWidth = 160;
+      const probeHeight = Math.max(1, Math.round(video.videoHeight * probeWidth / video.videoWidth));
+      motionCanvas.width = probeWidth;
+      motionCanvas.height = probeHeight;
+      motionContext.drawImage(video, 0, 0, probeWidth, probeHeight);
+      const pixels = motionContext.getImageData(0, 0, probeWidth, probeHeight).data;
+      let changedPixels = 0;
+      if (previousPixels) {
+        for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+          const difference = Math.abs(pixels[pixel] - previousPixels[pixel])
+            + Math.abs(pixels[pixel + 1] - previousPixels[pixel + 1])
+            + Math.abs(pixels[pixel + 2] - previousPixels[pixel + 2]);
+          if (difference > 90) changedPixels++;
+        }
+      }
+      const visualChangeScore = previousPixels ? changedPixels / (pixels.length / 4) : 0;
+      previousPixels = pixels;
+      const candidate = {
+        timestamp_seconds: Number(timestamp.toFixed(2)),
+        data: dataUrl.split(",")[1],
+        preview: dataUrl,
+        visual_change_score: Number(visualChangeScore.toFixed(4)),
+      };
+      if (!best || visualChangeScore > best.visual_change_score) best = candidate;
+    }
+    if (best) output.push(best);
   }
   video.currentTime = originalTime;
   return output;
@@ -203,7 +237,7 @@ function renderSegments() {
 async function analyze() {
   if (!video.src || !Number.isFinite(videoDuration)) return;
   setError();
-  setBusy(true, "Sampling video frames…");
+    setBusy(true, "Finding action moments locally…");
   try {
     frames = await sampleFrames();
     renderFrames();
@@ -211,7 +245,7 @@ async function analyze() {
     const response = await fetch("/api/analyze", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider: $("#provider").value, duration_seconds: videoDuration, language: $("#language").value, frames: frames.map(({ timestamp_seconds, data }) => ({ timestamp_seconds, data })) }),
+      body: JSON.stringify({ provider: $("#provider").value, duration_seconds: videoDuration, language: $("#language").value, frames: frames.map(({ timestamp_seconds, data, visual_change_score }) => ({ timestamp_seconds, data, visual_change_score })) }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Analysis failed.");
