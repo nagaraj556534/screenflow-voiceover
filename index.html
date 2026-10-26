@@ -38,14 +38,14 @@
 
             <section class="script-column">
               <div class="script-top"><div><div class="section-label"><span>YOUR NARRATION</span><span class="draft-tag" id="draftTag">WAITING FOR VIDEO</span></div><h2 id="scriptTitle">The story, step by step.</h2></div>
-                <label class="language-control">VOICEOVER LANGUAGE<select id="language"><option>English</option><option>Tamil</option><option>Hindi</option><option>Malayalam</option><option>Kannada</option><option>Telugu</option></select></label>
+                <div class="script-controls"><label class="language-control">AI PROVIDER<select id="provider"><option value="ollama">Ollama Cloud</option><option value="gemini">Gemini</option><option value="huggingface">Hugging Face</option></select></label><label class="language-control">VOICEOVER LANGUAGE<select id="language"><option>English</option><option>Tamil</option><option>Hindi</option><option>Malayalam</option><option>Kannada</option><option>Telugu</option></select></label></div>
               </div>
               <div id="emptyScript" class="empty-script"><div class="empty-wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><p>Your timestamped narration steps<br />will appear here.</p><small>Upload a video to get started.</small></div>
               <div id="segmentList" class="segment-list" hidden></div>
               <div id="scriptActions" class="script-actions" hidden><button id="addStep" class="button ghost">＋ Add a step</button><button id="downloadScript" class="text-button">Download script ↓</button></div>
               <div id="errorBox" class="error-box" role="alert" hidden></div>
               <button id="analyzeButton" class="button primary" disabled><span class="sparkle">✦</span><span id="analyzeLabel">Analyze video &amp; draft script</span><span class="button-arrow">→</span></button>
-              <p class="provider-footnote">Frame analysis uses Gemini. Add a key to your local <code>.env</code> file to enable it.</p>
+              <p class="provider-footnote" id="providerHelp">Ollama Cloud uses your server-side key and Gemma 4 vision model. Add <code>OLLAMA_API_KEY</code> to <code>.env</code>.</p>
             </section>
           </div>
         </section>
