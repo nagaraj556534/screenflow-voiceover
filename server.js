@@ -69,8 +69,9 @@ async function analyze(req, res) {
   if (!Number.isFinite(duration) || duration <= 0 || !Array.isArray(frames) || frames.length < 2) {
     return send(res, 400, { error: "Send a video duration and at least two sampled frames." });
   }
-  if (frames.length > 14 || frames.some((frame) => typeof frame.data !== "string" || !Number.isFinite(Number(frame.timestamp_seconds)))) {
-    return send(res, 400, { error: "Frame data is invalid or contains too many samples." });
+  if (frames.length > 32) return send(res, 400, { error: "This app accepts up to 32 sampled frames per video." });
+  if (frames.some((frame) => typeof frame.data !== "string" || !frame.data || !Number.isFinite(Number(frame.timestamp_seconds)))) {
+    return send(res, 400, { error: "One or more sampled frames are invalid. Re-select the video and try again." });
   }
 
   const language = String(input.language || "English").slice(0, 40);
