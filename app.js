@@ -28,6 +28,7 @@ function setBusy(busy, label = "Analyzing frames…") {
 
 function onFile(file) {
   if (!file) return;
+  fileInput.value = "";
   if (!file.type.startsWith("video/")) return setError("Choose a video file to continue.");
   if (file.size > 1024 * 1024 * 1024) return setError("This first version supports videos up to 1 GB.");
   setError();
@@ -66,6 +67,8 @@ async function sampleFrames() {
   const count = Math.min(12, Math.max(3, Math.ceil(videoDuration / 8)));
   const timestamps = Array.from({ length: count }, (_, i) => videoDuration * (i + 0.5) / count);
   const output = [];
+  const originalTime = video.currentTime;
+  video.pause();
   for (let i = 0; i < timestamps.length; i++) {
     $("#samplingText").textContent = `Sampling frame ${i + 1} of ${timestamps.length} locally…`;
     await seekTo(timestamps[i]);
@@ -76,7 +79,7 @@ async function sampleFrames() {
     const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
     output.push({ timestamp_seconds: Number(timestamps[i].toFixed(2)), data: dataUrl.split(",")[1], preview: dataUrl });
   }
-  video.currentTime = 0;
+  video.currentTime = originalTime;
   return output;
 }
 
