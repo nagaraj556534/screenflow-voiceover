@@ -127,8 +127,53 @@ async function analyze(req, res) {
   }
 }
 
+async function generateVoiceover(req, res) {
+  if (!process.env.ELEVENLABS_API_KEY) {
+    return send(res, 503, { error: "ElevenLabs voiceover is selected. Set ELEVENLABS_API_KEY in .env and restart the app." });
+  }
+  let input;
+  try { input = await readJson(req); }
+  catch (error) { return send(res, error.status || 400, { error: error.message || "Invalid voiceover request." }); }
+
+  const text = String(input.text || "").trim();
+  if (!text) return send(res, 400, { error: "Add narration text before generating voiceover." });
+  if (text.length > 5000) return send(res, 400, { error: "Each narration step must be 5,000 characters or fewer." });
+
+  // Free-plan API access cannot use Voice Library voices. Rachel is the
+  // prebuilt voice already verified with this account's short TTS request.
+  const voices = { rachel: "21m00Tcm4TlvDq8ikWAM" };
+  const voice = voices[String(input.voice || "rachel").toLowerCase()];
+  if (!voice) return send(res, 400, { error: "Choose a supported built-in ElevenLabs voice." });
+
+  try {
+    const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_22050_32`, {
+      method: "POST",
+      headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+      body: JSON.stringify({
+        text,
+        model_id: process.env.ELEVENLABS_MODEL || "eleven_flash_v2_5",
+        voice_settings: { stability: 0.5, similarity_boost: 0.75 },
+      }),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      const detail = result.detail?.message || result.detail?.status || result.message;
+      const message = response.status === 402
+        ? "ElevenLabs requires an available API credit balance and Text to Speech permission for this key. Check your ElevenLabs plan and API key settings."
+        : detail || `ElevenLabs request failed (${response.status}).`;
+      return send(res, response.status === 401 || response.status === 402 || response.status === 429 ? response.status : 502, { error: message });
+    }
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (!audio.length || audio.length > 15 * 1024 * 1024) return send(res, 502, { error: "ElevenLabs returned empty or oversized audio." });
+    return send(res, 200, audio, "audio/mpeg");
+  } catch (error) {
+    return send(res, 502, { error: error.message || "Could not generate voiceover." });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/api/analyze") return analyze(req, res);
+  if (req.method === "POST" && req.url === "/api/voiceover") return generateVoiceover(req, res);
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Method not allowed." });
   const requested = req.url === "/" ? "/index.html" : decodeURIComponent(req.url.split("?")[0]);
   const path = normalize(join(root, requested));
