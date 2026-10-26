@@ -7,6 +7,32 @@ let videoUrl = null;
 let frames = [];
 let segments = [];
 let videoDuration = 0;
+let generatingVoiceover = false;
+
+function clearVoiceoverAudio() {
+  for (const segment of segments) if (segment.audioUrl) URL.revokeObjectURL(segment.audioUrl);
+}
+
+function setVoiceoverStatus(message, state = "") {
+  const status = $("#voiceoverStatus");
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
+function updateVoiceoverPanel() {
+  $("#voiceoverPanel").hidden = segments.length === 0;
+  const pending = segments.filter((segment) => !segment.audioUrl);
+  const characterCount = pending.reduce((sum, segment) => sum + String(segment.narration || "").length, 0);
+  $("#voiceoverEstimate").textContent = pending.length
+    ? `About ${characterCount.toLocaleString()} narration characters will be sent to ElevenLabs. Credits are used only when generated.`
+    : `All ${segments.length} narration steps have audio. Download the synced WAV when ready.`;
+  const generate = $("#generateVoiceover");
+  generate.disabled = generatingVoiceover || pending.length === 0;
+  generate.textContent = pending.length && segments.some((segment) => segment.audioUrl)
+    ? `Generate remaining voiceover (${pending.length})`
+    : "Generate voiceover";
+  $("#downloadSyncedWav").disabled = generatingVoiceover || !segments.length || pending.length > 0;
+}
 
 function setError(message = "") {
   const box = $("#errorBox");
@@ -45,7 +71,10 @@ function onFile(file) {
   $("#frameSection").hidden = true;
   $("#draftTag").textContent = "READY TO ANALYZE";
   $("#stepTimeline").classList.add("active");
+  clearVoiceoverAudio();
   segments = [];
+  updateVoiceoverPanel();
+  setVoiceoverStatus("Audio is generated only when you click the button.");
   setBusy(false);
 }
 
@@ -131,14 +160,36 @@ function renderSegments() {
     const narration = document.createElement("textarea");
     narration.value = segment.narration;
     narration.setAttribute("aria-label", `Narration for step ${index + 1}`);
-    narration.addEventListener("input", () => { segment.narration = narration.value; });
+    narration.addEventListener("input", () => {
+      segment.narration = narration.value;
+      if (segment.audioUrl) {
+        URL.revokeObjectURL(segment.audioUrl);
+        segment.audioUrl = null;
+        card.querySelector("audio.generated-audio")?.remove();
+        setVoiceoverStatus("Narration changed. Regenerate its audio to keep the voiceover up to date.");
+      }
+      updateVoiceoverPanel();
+    });
     const actions = document.createElement("div");
     actions.className = "segment-actions";
     const remove = document.createElement("button");
     remove.type = "button"; remove.textContent = "Remove step";
-    remove.addEventListener("click", () => { segments.splice(index, 1); renderSegments(); });
+    remove.addEventListener("click", () => {
+      if (segment.audioUrl) URL.revokeObjectURL(segment.audioUrl);
+      segments.splice(index, 1);
+      renderSegments();
+    });
     actions.append(remove);
     card.append(head, action, narration, actions);
+    if (segment.audioUrl) {
+      const audio = document.createElement("audio");
+      audio.className = "generated-audio";
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = segment.audioUrl;
+      audio.setAttribute("aria-label", `Generated voiceover for step ${index + 1}`);
+      card.append(audio);
+    }
     list.append(card);
   });
   list.hidden = false;
@@ -146,6 +197,7 @@ function renderSegments() {
   $("#scriptActions").hidden = segments.length === 0;
   $("#draftTag").textContent = `${segments.length} STEPS · EDITABLE`;
   $("#scriptTitle").textContent = segments.length ? "Review every line." : "The story, step by step.";
+  updateVoiceoverPanel();
 }
 
 async function analyze() {
@@ -163,6 +215,7 @@ async function analyze() {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Analysis failed.");
+    clearVoiceoverAudio();
     segments = result.segments;
     renderSegments();
     $("#stepTimeline").classList.add("active");
@@ -174,13 +227,114 @@ async function analyze() {
 }
 
 function downloadScript() {
-  const data = { title: $("#videoName").textContent, language: $("#language").value, video_duration_seconds: videoDuration, segments };
+  const cleanSegments = segments.map(({ audioUrl, ...segment }) => segment);
+  const data = { title: $("#videoName").textContent, language: $("#language").value, video_duration_seconds: videoDuration, segments: cleanSegments };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = "screenflow-script.json";
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+async function generateVoiceover() {
+  if (generatingVoiceover || !segments.length) return;
+  generatingVoiceover = true;
+  updateVoiceoverPanel();
+  setError();
+  try {
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index];
+      if (segment.audioUrl) continue;
+      setVoiceoverStatus(`Generating voiceover for step ${index + 1} of ${segments.length}…`);
+      const response = await fetch("/api/voiceover", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: segment.narration, voice: $("#voiceChoice").value }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || `Voice generation failed (${response.status}).`);
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new Error(`ElevenLabs returned empty audio for step ${index + 1}.`);
+      segment.audioUrl = URL.createObjectURL(blob);
+      renderSegments();
+      updateVoiceoverPanel();
+    }
+    setVoiceoverStatus("Voiceover ready. Each step has its own preview; the synced WAV uses the edited start times and video duration.", "success");
+  } catch (error) {
+    setVoiceoverStatus(error.message || "Could not generate voiceover.", "error");
+  } finally {
+    generatingVoiceover = false;
+    updateVoiceoverPanel();
+  }
+}
+
+function encodeMonoWav(audioBuffer) {
+  const samples = audioBuffer.getChannelData(0);
+  const output = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(output);
+  const writeText = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+  writeText(0, "RIFF");
+  view.setUint32(4, output.byteLength - 8, true);
+  writeText(8, "WAVE");
+  writeText(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, audioBuffer.sampleRate, true);
+  view.setUint32(28, audioBuffer.sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeText(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  let peak = 0;
+  for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+  const gain = peak > 0.98 ? 0.98 / peak : 1;
+  for (let i = 0; i < samples.length; i++) {
+    const value = Math.max(-1, Math.min(1, samples[i] * gain));
+    view.setInt16(44 + i * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+  }
+  return new Blob([output], { type: "audio/wav" });
+}
+
+async function downloadSyncedWav() {
+  if (segments.some((segment) => !segment.audioUrl)) return;
+  const button = $("#downloadSyncedWav");
+  button.disabled = true;
+  setVoiceoverStatus("Laying each voice clip onto the video timeline…");
+  let decodeContext;
+  try {
+    const sampleRate = 22050;
+    const frameCount = Math.max(1, Math.ceil(videoDuration * sampleRate));
+    decodeContext = new AudioContext();
+    const offline = new OfflineAudioContext(1, frameCount, sampleRate);
+    for (const segment of segments) {
+      if (segment.start_seconds >= videoDuration) continue;
+      const response = await fetch(segment.audioUrl);
+      const encoded = await response.arrayBuffer();
+      const decoded = await decodeContext.decodeAudioData(encoded);
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.connect(offline.destination);
+      source.start(Math.max(0, Number(segment.start_seconds) || 0));
+    }
+    const rendered = await offline.startRendering();
+    const wav = encodeMonoWav(rendered);
+    const url = URL.createObjectURL(wav);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "screenflow-voiceover-synced.wav";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    setVoiceoverStatus("Synced WAV downloaded. Voice clips start at their narration timestamps and the file matches the video duration.", "success");
+  } catch (error) {
+    setVoiceoverStatus(error.message || "Could not assemble the synced WAV in this browser.", "error");
+  } finally {
+    if (decodeContext && decodeContext.state !== "closed") await decodeContext.close();
+    updateVoiceoverPanel();
+  }
 }
 
 $("#chooseVideo").addEventListener("click", () => fileInput.click());
@@ -192,6 +346,8 @@ $("#addStep").addEventListener("click", () => {
   renderSegments();
 });
 $("#downloadScript").addEventListener("click", downloadScript);
+$("#generateVoiceover").addEventListener("click", generateVoiceover);
+$("#downloadSyncedWav").addEventListener("click", downloadSyncedWav);
 $("#provider").addEventListener("change", () => {
   const help = {
     ollama: `Ollama Cloud uses your server-side key and Gemma 4 vision model. Add OLLAMA_API_KEY to .env.`,
