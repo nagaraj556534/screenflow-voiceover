@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0d111d" />
+    <title>ScreenFlow Voiceover</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="ScreenFlow Voiceover home"><span class="brand-mark">S</span><span>screenflow<span class="brand-light">voiceover</span></span></a>
+        <div class="topbar-right"><span class="local-pill"><span></span> Local workspace</span><a class="help-link" href="https://github.com/nagaraj556534/screenflow-voiceover" target="_blank" rel="noreferrer">Project docs ↗</a></div>
+      </header>
+
+      <main>
+        <section class="intro"><div class="eyebrow"><span class="eyebrow-line"></span> SCREEN RECORDING → NARRATED TUTORIAL</div><h1>Give your recording<br /><span>a voice and a story.</span></h1><p>We’ll map what happens on screen, draft a timestamped script, and leave every line ready for your edits.</p></section>
+
+        <section class="workspace" aria-label="Create narration from video">
+          <div class="workspace-head"><div class="stepper"><div class="step active"><b>01</b><span>Video</span></div><i></i><div class="step" id="stepTimeline"><b>02</b><span>Review script</span></div></div><span class="privacy-note"><span class="lock">▣</span> Your video stays in this browser</span></div>
+
+          <div class="columns">
+            <section class="video-column">
+              <div id="dropzone" class="dropzone">
+                <div class="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15.5v3A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-3" /></svg></div>
+                <h2>Drop your screen recording here</h2><p>MP4, WebM, or MOV · up to 1 GB</p>
+                <button id="chooseVideo" class="button secondary">Choose video <span>↗</span></button>
+                <input id="videoFile" type="file" accept="video/mp4,video/webm,video/quicktime,video/*" hidden />
+              </div>
+              <div id="videoWrap" class="video-wrap" hidden>
+                <video id="video" controls playsinline></video>
+                <div class="video-meta"><div class="video-name" id="videoName"></div><button id="replaceVideo" class="text-button">Replace</button></div>
+              </div>
+              <div class="sampling-note"><span class="pulse-dot"></span><span id="samplingText">Frame sampling happens locally. Only selected still frames are sent for script analysis.</span></div>
+              <div class="frame-section" id="frameSection" hidden><div class="section-label"><span>ANALYSIS FRAMES</span><span id="frameCount"></span></div><div id="frameGrid" class="frame-grid"></div></div>
+            </section>
+
+            <section class="script-column">
+              <div class="script-top"><div><div class="section-label"><span>YOUR NARRATION</span><span class="draft-tag" id="draftTag">WAITING FOR VIDEO</span></div><h2 id="scriptTitle">The story, step by step.</h2></div>
+                <label class="language-control">VOICEOVER LANGUAGE<select id="language"><option>English</option><option>Tamil</option><option>Hindi</option><option>Malayalam</option><option>Kannada</option><option>Telugu</option></select></label>
+              </div>
+              <div id="emptyScript" class="empty-script"><div class="empty-wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><p>Your timestamped narration steps<br />will appear here.</p><small>Upload a video to get started.</small></div>
+              <div id="segmentList" class="segment-list" hidden></div>
+              <div id="scriptActions" class="script-actions" hidden><button id="addStep" class="button ghost">＋ Add a step</button><button id="downloadScript" class="text-button">Download script ↓</button></div>
+              <div id="errorBox" class="error-box" role="alert" hidden></div>
+              <button id="analyzeButton" class="button primary" disabled><span class="sparkle">✦</span><span id="analyzeLabel">Analyze video &amp; draft script</span><span class="button-arrow">→</span></button>
+              <p class="provider-footnote">Frame analysis uses Gemini. Add a key to your local <code>.env</code> file to enable it.</p>
+            </section>
+          </div>
+        </section>
+        <footer><span>Independent project, based on public workflow research.</span><a href="https://github.com/morluto/rea" target="_blank" rel="noreferrer">Research toolkit ↗</a></footer>
+      </main>
+      <canvas id="frameCanvas" hidden></canvas>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
+
