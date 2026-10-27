@@ -8,7 +8,8 @@ Turn a screen recording into an editable, step-by-step tutorial with narration a
 - Compare nearby frames locally, send up to 32 evidence frames with extra coverage around cursor/UI changes, and anchor page states and actions to their visible evidence timestamps.
 - Send only those still frames to Ollama Cloud, Gemini, or Hugging Face Inference for a timestamped script draft.
 - Edit narration and source-video start/end times, add or remove steps, and download the script as JSON. Interaction timestamps use the closest selected evidence frame, with extra guidance to separate clicks from delayed page loads and omit filler narration.
-- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download a synced WAV or rendered MP4. If speech runs beyond its footage interval, the MP4 holds that screen and shifts later footage to keep narration and actions together.
+- Generate a separate ElevenLabs MP3 for each narration step, preview each clip, and download a synced WAV or rendered MP4. Choose Windows Media Player-compatible H.264 Baseline/AAC-LC or standard H.264/AAC output. If speech runs beyond its footage interval, the MP4 holds that screen and shifts later footage to keep narration and actions together.
+- Convert an already-exported synced MP4 to Windows Media Player-compatible H.264/AAC locally, without regenerating narration or using AI credits.
 
 AI credentials stay on the local Node server; the browser never receives a key. Ollama Cloud uses Gemma 4 31B for image understanding by default. ElevenLabs speech is generated only after clicking the voiceover button. Video rendering runs locally with FFmpeg; the uploaded source video and generated voice track are sent only to this computer's local Node server and temporary render files are deleted after ten minutes.
 
