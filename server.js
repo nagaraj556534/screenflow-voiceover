@@ -81,6 +81,7 @@ async function renderVideo(req, res) {
   if (!job?.video || !job?.audio) return send(res, 400, { error: "Upload the source video and synced voice track first." });
   const duration = Number(input.video_duration_seconds);
   const outputDuration = Number(input.output_duration_seconds);
+  const compatibility = input.export_compatibility === "windows" ? "windows" : "standard";
   const holds = input.holds;
   if (!Number.isFinite(duration) || duration <= 0 || duration > 86400 || !Number.isFinite(outputDuration) || outputDuration < duration || outputDuration > duration + 3600 || !Array.isArray(holds) || holds.length > 500) return send(res, 400, { error: "Invalid video timing data." });
   let cursor = 0;
@@ -122,13 +123,28 @@ async function renderVideo(req, res) {
     });
     filters.push(`${pieces.map((_, index) => `[v${index}]`).join("")}concat=n=${pieces.length}:v=1:a=0[outv]`);
     if (hasAudio) filters.push("[0:a:0]volume=0.25[original];[original][1:a:0]amix=inputs=2:duration=longest:normalize=0[aout]");
-    const args = ["-y", "-i", job.video, "-i", job.audio, "-filter_complex", filters.join(";"), "-map", "[outv]", "-map", hasAudio ? "[aout]" : "1:a:0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", outputDuration.toFixed(3), output];
+    const codecArgs = compatibility === "windows"
+      ? ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-tag:v", "avc1", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", "192k"]
+      : ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-tag:v", "avc1", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "160k"];
+    const args = ["-y", "-i", job.video, "-i", job.audio, "-filter_complex", filters.join(";"), "-map", "[outv]", "-map", hasAudio ? "[aout]" : "1:a:0", ...codecArgs, "-movflags", "+faststart", "-f", "mp4", "-t", outputDuration.toFixed(3), output];
     await runProcess(ffmpeg, args);
     const outputStat = await stat(output);
     if (!outputStat.size) throw new Error("FFmpeg produced an empty video.");
+    const probePath = process.env.FFPROBE_PATH || (process.platform === "win32" ? "C:\\ffmpeg\\bin\\ffprobe.exe" : "ffprobe");
+    const details = await new Promise((resolve, reject) => {
+      const child = spawn(probePath, ["-v", "error", "-show_entries", "stream=codec_name,profile,pix_fmt,codec_type", "-of", "json", output], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      child.once("error", reject);
+      child.once("close", (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr || "Could not verify the rendered MP4 codecs.")));
+    });
+    const videoStream = details.streams?.find((stream) => stream.codec_type === "video");
+    const audioStream = details.streams?.find((stream) => stream.codec_type === "audio");
+    if (videoStream?.codec_name !== "h264" || audioStream?.codec_name !== "aac") throw new Error("The exported file did not contain H.264 video and AAC audio.");
     renderJobs.set(id, { ...job, output });
     setTimeout(() => { rm(jobDir, { recursive: true, force: true }).catch(() => {}); renderJobs.delete(id); }, 10 * 60 * 1000).unref?.();
-    return send(res, 200, { download_url: `/api/render/download/${id}` });
+    return send(res, 200, { download_url: `/api/render/download/${id}`, video_codec: `${videoStream.codec_name} ${videoStream.profile || ""}`.trim(), audio_codec: `${audioStream.codec_name} ${audioStream.profile || ""}`.trim(), pixel_format: videoStream.pix_fmt, compatibility });
   } catch (error) {
     return send(res, 500, { error: `${error.message || "MP4 render failed."} Check FFmpeg/FFprobe installation and PATH.` });
   }
@@ -139,6 +155,45 @@ async function downloadRender(req, res, id) {
   if (!job?.output) return send(res, 404, { error: "Rendered video expired or not found. Export again." });
   res.writeHead(200, { "content-type": "video/mp4", "content-length": String((await stat(job.output)).size), "content-disposition": 'attachment; filename="screenflow-voiceover.mp4"', "cache-control": "no-store" });
   createReadStream(job.output).pipe(res);
+}
+
+async function convertExistingMp4(req, res) {
+  const id = req.headers["x-render-id"];
+  if (!validRenderId(id)) return send(res, 400, { error: "Invalid conversion session." });
+  const extension = String(req.headers["x-file-ext"] || "").match(/^(mp4|m4v)$/i)?.[0];
+  if (!extension) return send(res, 400, { error: "Choose an MP4 video." });
+  const jobDir = join(renderRoot, id);
+  const input = join(jobDir, "input." + extension.toLowerCase());
+  const output = join(jobDir, "screenflow-voiceover-wmp.mp4");
+  await mkdir(jobDir, { recursive: true });
+  let bytes = 0;
+  const limiter = new Transform({ transform(chunk, encoding, callback) { bytes += chunk.length; callback(bytes > maxVideoBytes ? new Error("Video exceeds the 1 GB conversion limit.") : null, chunk); } });
+  try {
+    await pipeline(req, limiter, createWriteStream(input, { flags: "w" }));
+    if (!bytes) throw new Error("The selected MP4 is empty.");
+    const ffmpeg = process.env.FFMPEG_PATH || (process.platform === "win32" ? "C:\\ffmpeg\\bin\\ffmpeg.exe" : "ffmpeg");
+    const ffprobe = process.env.FFPROBE_PATH || (process.platform === "win32" ? "C:\\ffmpeg\\bin\\ffprobe.exe" : "ffprobe");
+    await runProcess(ffmpeg, ["-y", "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-tag:v", "avc1", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", output]);
+    const outputStat = await stat(output);
+    if (!outputStat.size) throw new Error("FFmpeg produced an empty video.");
+    const probe = await new Promise((resolve, reject) => {
+      const child = spawn(ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,profile,pix_fmt,codec_type", "-of", "json", output], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      child.once("error", reject);
+      child.once("close", (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr || "Could not verify the converted video.")));
+    });
+    const video = probe.streams?.find((stream) => stream.codec_type === "video");
+    const audio = probe.streams?.find((stream) => stream.codec_type === "audio");
+    if (video?.codec_name !== "h264" || video?.pix_fmt !== "yuv420p" || (audio && audio.codec_name !== "aac")) throw new Error("Converted file did not pass Windows-compatible codec verification.");
+    renderJobs.set(id, { output });
+    setTimeout(() => { rm(jobDir, { recursive: true, force: true }).catch(() => {}); renderJobs.delete(id); }, 10 * 60 * 1000).unref?.();
+    return send(res, 200, { download_url: "/api/render/download/" + id, video_codec: (video.codec_name + " " + (video.profile || "")).trim(), audio_codec: audio ? (audio.codec_name + " " + (audio.profile || "")).trim() : "no audio track", pixel_format: video.pix_fmt });
+  } catch (error) {
+    await rm(jobDir, { recursive: true, force: true }).catch(() => {});
+    return send(res, 500, { error: (error.message || "Could not convert this MP4.") + " Confirm FFmpeg and FFprobe are installed." });
+  }
 }
 
 async function readJson(req) {
@@ -313,6 +368,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/api/render/upload/video") return uploadRenderFile(req, res, "video");
   if (req.method === "POST" && req.url === "/api/render/upload/audio") return uploadRenderFile(req, res, "audio");
   if (req.method === "POST" && req.url === "/api/render") return renderVideo(req, res);
+  if (req.method === "POST" && req.url === "/api/convert/windows-compatible") return convertExistingMp4(req, res);
   const downloadMatch = req.method === "GET" && req.url.match(/^\/api\/render\/download\/([0-9a-f-]+)$/i);
   if (downloadMatch) return downloadRender(req, res, downloadMatch[1]);
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Method not allowed." });
