@@ -101,11 +101,12 @@ function seekTo(time) {
 }
 
 async function sampleFrames() {
-  // Compare four moments in each coarse window. Keep one frame per window for
-  // coverage, then spend the remaining 32-frame budget near the strongest
-  // cursor/UI changes so clicks and delayed page transitions are both visible.
+  // Compare four moments in each coarse window. Include the opening frame and
+  // reserve two extra samples for the first few seconds so the first action
+  // cannot disappear when later page transitions dominate the change scores.
   const count = Math.min(24, Math.max(8, Math.ceil(videoDuration / 1.2)));
   const samplesPerWindow = 4;
+  const samplePositions = [0.03, 0.28, 0.56, 0.84];
   const windowDuration = videoDuration / count;
   const windows = [];
   const originalTime = video.currentTime;
@@ -114,7 +115,7 @@ async function sampleFrames() {
   for (let windowIndex = 0; windowIndex < count; windowIndex++) {
     const candidates = [];
     for (let sampleIndex = 0; sampleIndex < samplesPerWindow; sampleIndex++) {
-      const timestamp = Math.min(videoDuration - 0.05, windowDuration * (windowIndex + (sampleIndex + 0.5) / samplesPerWindow));
+      const timestamp = Math.min(Math.max(0.02, videoDuration - 0.02), windowDuration * (windowIndex + samplePositions[sampleIndex]));
       $("#samplingText").textContent = `Finding action moments locally… ${windowIndex + 1}/${count}, sample ${sampleIndex + 1}/${samplesPerWindow}`;
       await seekTo(timestamp);
       const scale = Math.min(1, 800 / video.videoWidth);
@@ -155,6 +156,16 @@ async function sampleFrames() {
   video.currentTime = originalTime;
 
   const selected = windows.flatMap((window) => [...window.selected]);
+  for (let windowIndex = 0; windowIndex < Math.min(2, windows.length); windowIndex++) {
+    const window = windows[windowIndex];
+    const extra = window.candidates
+      .filter((candidate) => !window.selected.has(candidate))
+      .sort((a, b) => b.visual_change_score - a.visual_change_score || a.sampleIndex - b.sampleIndex)[0];
+    if (extra) {
+      window.selected.add(extra);
+      selected.push(extra);
+    }
+  }
   let remaining = 32 - selected.length;
   const activeWindows = [...windows].sort((a, b) => b.best.visual_change_score - a.best.visual_change_score);
   for (let round = 0; remaining > 0; round++) {
@@ -384,33 +395,27 @@ async function buildSyncedTimeline() {
       decodedClips.push(decoded);
     }
 
-    const interactionPattern = /\b(type|typed|typing|select|selected|click|clicked|clicking|tap|tapped|press|pressed|choose|chosen|drag|dropped|submit|submitted)\b/i;
     const holds = [];
     let cumulativeHold = 0;
-    let previousVoiceEnd = 0;
     const schedule = [];
     for (let index = 0; index < segments.length; index++) {
       const segment = segments[index];
       const clip = decodedClips[index];
-      const isActionInstruction = interactionPattern.test(String(segment.action || ""));
       const start = Math.max(0, Math.min(videoDuration, Number(segment.start_seconds) || 0));
       const end = Math.max(start, Math.min(videoDuration, Number(segment.end_seconds) || videoDuration));
       const mappedStart = start + cumulativeHold;
       const mappedEnd = end + cumulativeHold;
-      // Action instructions end at the action timestamp. If there is not
-      // enough pre-roll, pause on that frame until the instruction finishes.
-      const speechStart = isActionInstruction
-        ? Math.max(previousVoiceEnd, mappedStart - clip.duration)
-        : Math.max(previousVoiceEnd, mappedStart);
+      // Anchor each line to the start of its visible source-video interval.
+      // When it outlasts that interval, hold the last frame at the interval's
+      // end and shift all subsequent footage by the overflow.
+      const speechStart = mappedStart;
       const voiceEnd = speechStart + clip.duration;
-      const holdAt = isActionInstruction ? start : end;
-      const holdDuration = Math.max(0, voiceEnd - (isActionInstruction ? mappedStart : mappedEnd));
+      const holdDuration = Math.max(0, voiceEnd - mappedEnd);
       if (holdDuration > 0.05) {
-        holds.push({ time_seconds: holdAt, duration_seconds: holdDuration });
+        holds.push({ time_seconds: end, duration_seconds: holdDuration });
         cumulativeHold += holdDuration;
       }
       schedule.push({ clip, start: speechStart });
-      previousVoiceEnd = voiceEnd;
     }
     const outputDuration = videoDuration + cumulativeHold;
     const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(outputDuration * sampleRate)), sampleRate);
