@@ -13,6 +13,8 @@ let videoDuration = 0;
 let generatingVoiceover = false;
 let renderingVideo = false;
 let syncedTimeline = null;
+let existingMp4File = null;
+let convertingMp4 = false;
 
 function clearVoiceoverAudio() {
   for (const segment of segments) if (segment.audioUrl) URL.revokeObjectURL(segment.audioUrl);
@@ -469,20 +471,52 @@ async function exportVideoWithHolds() {
       const response = await fetch(`/api/render/upload/${kind}`, { method: "POST", headers: { "x-render-id": id, "x-file-ext": extension }, body: blob });
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${kind} upload failed (${response.status}).`);
     }
-    setVoiceoverStatus("Rendering MP4 locally with held frames…");
-    const response = await fetch("/api/render", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, video_duration_seconds: videoDuration, output_duration_seconds: syncedTimeline.outputDuration, holds: syncedTimeline.holds }) });
+    const compatibility = $("#exportCompatibility").value;
+    setVoiceoverStatus(compatibility === "windows" ? "Rendering Windows Media Player-compatible MP4 locally…" : "Rendering standard MP4 locally with held frames…");
+    const response = await fetch("/api/render", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, video_duration_seconds: videoDuration, output_duration_seconds: syncedTimeline.outputDuration, holds: syncedTimeline.holds, export_compatibility: compatibility }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || `MP4 render failed (${response.status}).`);
     const link = document.createElement("a");
     link.href = result.download_url;
     link.download = "screenflow-voiceover.mp4";
     link.click();
-    setVoiceoverStatus(`MP4 exported with ${syncedTimeline.holds.length} screen hold${syncedTimeline.holds.length === 1 ? "" : "s"}. The exported video is ${syncedTimeline.outputDuration.toFixed(1)}s.`, "success");
+    setVoiceoverStatus(`MP4 exported (${result.video_codec} + ${result.audio_codec}) with ${syncedTimeline.holds.length} screen hold${syncedTimeline.holds.length === 1 ? "" : "s"}. The exported video is ${syncedTimeline.outputDuration.toFixed(1)}s.`, "success");
   } catch (error) {
     setVoiceoverStatus(error.message || "Could not export the MP4.", "error");
   } finally {
     renderingVideo = false;
     updateVoiceoverPanel();
+  }
+}
+
+async function convertExistingMp4() {
+  if (!existingMp4File || convertingMp4) return;
+  convertingMp4 = true;
+  const button = $("#convertExistingMp4");
+  button.disabled = true;
+  const id = crypto.randomUUID();
+  try {
+    $("#compatibilityStatus").textContent = "Converting locally to H.264 Baseline + AAC…";
+    const extension = existingMp4File.name.split(".").pop().toLowerCase();
+    const response = await fetch("/api/convert/windows-compatible", {
+      method: "POST",
+      headers: { "x-render-id": id, "x-file-ext": extension },
+      body: existingMp4File,
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Conversion failed (" + response.status + ").");
+    const link = document.createElement("a");
+    link.href = result.download_url;
+    link.download = "screenflow-voiceover-wmp.mp4";
+    link.click();
+    $("#compatibilityStatus").textContent = "Converted and verified: " + result.video_codec + " video, " + result.audio_codec + " audio, " + result.pixel_format + ". No voiceover/API credits were used.";
+    $("#compatibilityStatus").dataset.state = "success";
+  } catch (error) {
+    $("#compatibilityStatus").textContent = error.message || "Could not convert this MP4.";
+    $("#compatibilityStatus").dataset.state = "error";
+  } finally {
+    convertingMp4 = false;
+    button.disabled = !existingMp4File;
   }
 }
 
@@ -499,6 +533,14 @@ $("#downloadScript").addEventListener("click", downloadScript);
 $("#generateVoiceover").addEventListener("click", generateVoiceover);
 $("#downloadSyncedWav").addEventListener("click", downloadSyncedWav);
 $("#exportVideo").addEventListener("click", exportVideoWithHolds);
+$("#chooseExistingMp4").addEventListener("click", () => $("#existingMp4").click());
+$("#existingMp4").addEventListener("change", () => {
+  existingMp4File = $("#existingMp4").files?.[0] || null;
+  $("#existingMp4Name").textContent = existingMp4File?.name || "No file selected";
+  $("#convertExistingMp4").disabled = !existingMp4File || convertingMp4;
+  $("#compatibilityStatus").textContent = "";
+});
+$("#convertExistingMp4").addEventListener("click", convertExistingMp4);
 $("#provider").addEventListener("change", () => {
   const help = {
     ollama: `Ollama Cloud uses your server-side key and Gemma 4 vision model. Add OLLAMA_API_KEY to .env.`,
