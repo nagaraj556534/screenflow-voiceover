@@ -35,7 +35,7 @@ Open http://localhost:4173. The default analysis provider is Ollama Cloud; add y
 
 ## Timing model
 
-Every narration step keeps separate values for its source-video start/end and generated audio duration. If narration runs past its available source interval, the MP4 exporter holds the adjacent frame until speech finishes and shifts later video and voice timing by that hold. Speech is not sped up or truncated. If the detected action timestamp itself is wrong, edit the timestamp or re-analyze; a frame hold cannot correct a detection error.
+Every narration step keeps separate values for its source-video start/end and generated audio duration. Its voice clip starts at the step's source-video start. If narration runs past its available source interval, the MP4 exporter holds the adjacent frame until speech finishes and shifts later video and voice timing by that hold. Speech is not sped up or truncated. If the detected action timestamp itself is wrong, edit the timestamp or re-analyze; a frame hold cannot correct a detection error.
 
 ## Product boundaries
 
