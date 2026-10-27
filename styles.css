@@ -118,6 +118,7 @@ h1 span { color: #929bb0; }
 .provider-footnote code { color: #b1a5f7; font: 9px var(--mono); }
 .voiceover-panel { margin: 8px 0 12px; padding: 13px; border: 1px solid #343f57; border-radius: 8px; background: #131a29; }
 .voiceover-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.voiceover-export-options { display: flex; flex-wrap: wrap; gap: 12px; }
 .voiceover-head p, .voiceover-status { margin: 5px 0 0; color: #8d9ab1; font-size: 9px; line-height: 1.5; }
 .voice-choice { display: grid; gap: 5px; color: #aebbd2; font: 9px var(--mono); letter-spacing: .08em; }
 .voice-choice select { min-width: 150px; padding: 7px 8px; border: 1px solid #354158; border-radius: 5px; color: #e7eaf3; background: #20283a; font: 10px var(--sans); }
@@ -128,6 +129,13 @@ h1 span { color: #929bb0; }
 .voiceover-status[data-state="error"] { color: #ffbbc4; }
 .voiceover-status[data-state="success"] { color: #8ce0d2; }
 .generated-audio { display: block; width: 100%; height: 32px; margin-top: 8px; }
+.compatibility-converter { display: grid; gap: 12px; margin: 18px 0 0; padding: 18px; border: 1px solid #283146; border-radius: 9px; background: #111827; }
+.compatibility-copy h2 { margin: 8px 0 5px; color: #edf0fa; font-size: 15px; }
+.compatibility-copy p, .compatibility-file { margin: 0; color: #8d9ab1; font-size: 10px; line-height: 1.5; }
+.compatibility-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.compatibility-controls .button { width: auto; font-size: 10px; }
+.compatibility-controls .button:disabled { opacity: .45; cursor: not-allowed; }
+.compatibility-converter .voiceover-status { min-height: 15px; }
 footer { display: flex; justify-content: space-between; padding: 22px 2px 27px; color: #748095; font-size: 10px; }
 #frameCanvas { display: none; }
 [hidden] { display: none !important; }
